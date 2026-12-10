@@ -19,6 +19,7 @@ Instalación: QGIS → *Complementos* → *Administrar e instalar complementos* 
 - **Pestañas de Layout** integradas en la ventana de QGIS, en el mismo lugar que las de mapas, con herramientas de
   **plantillas** (guardar, nueva, aplicar) disponibles en todos los proyectos.
 - **Catálogo** con todos los mapas y Layouts del proyecto; cerrar una pestaña no borra el mapa.
+- **Tabla de atributos** abajo (como en ArcGIS Pro) o como pestaña independiente.
 - **Lado a lado** y **navegación enlazada** entre mapas; mapas en ventana propia u otro monitor.
 - **Proyecto portable:** el archivo se abre completo incluso en un QGIS sin el complemento.
 

@@ -62,6 +62,7 @@ try:
 except ImportError:  # PyQt5 sin shim
     from qgis.PyQt.QtWidgets import QAction
 
+from .attribute_table import DOCK as TABLE_DOCK, TAB as TABLE_TAB, TableManager, table_icon
 from .catalog import CatalogDock
 from .common import FLAT, KEY, NONE, PROP, SKIP, qenum
 from .dialogs import LayoutDialog, TabNameEdit
@@ -216,6 +217,9 @@ class MultiMapPlugin:
         self._new_layout_action_hosts = []
         self.catalog = None
         self._catalog_slots = []
+        self.tables = None              # tablas de atributos (abajo o en pestaña)
+        self._pending_tables = []
+        self._closing_tables = False
 
     # ------------------------------------------------------------------ GUI
     def initGui(self):
@@ -268,6 +272,13 @@ class MultiMapPlugin:
         self.btn_side.setMenu(side_menu)
         self.btn_side.setPopupMode(qenum(QToolButton, "ToolButtonPopupMode", "InstantPopup"))
         lay.insertWidget(lay.indexOf(self.btn_link), self.btn_side)
+        # Tabla de atributos de la capa activa: abajo (por defecto) o en una pestaña propia.
+        self.btn_table = self._text_button("Tabla", "Tabla de atributos (abajo o en pestaña)", h, colors)
+        table_menu = QMenu(self.btn_table)
+        table_menu.aboutToShow.connect(lambda m=table_menu: self._fill_table_menu(m))
+        self.btn_table.setMenu(table_menu)
+        self.btn_table.setPopupMode(qenum(QToolButton, "ToolButtonPopupMode", "InstantPopup"))
+        lay.insertWidget(lay.indexOf(self.btn_side), self.btn_table)
         self.btn_catalog = self._text_button("Catálogo", "Mostrar u ocultar el panel Catálogo", h, colors)
         self.btn_catalog.setCheckable(True)
         self.btn_catalog.clicked.connect(lambda *_: self.toggle_catalog())
@@ -343,7 +354,20 @@ class MultiMapPlugin:
         for a in self.menu_actions:
             self.iface.addPluginToMenu(self.MENU, a)
 
+        self.tables = TableManager(self)
+
         # Menu contextual de las capas: Multimapa > copiar / mover
+        self.act_table_dock = QAction(table_icon(), "Abrir tabla de atributos (abajo)", win)
+        self.act_table_tab = QAction(table_icon(), "Abrir tabla de atributos en pestaña", win)
+        self.act_table_dock.triggered.connect(lambda *_: self.open_table(None, TABLE_DOCK))
+        self.act_table_tab.triggered.connect(lambda *_: self.open_table(None, TABLE_TAB))
+        types = _layer_types()
+        if types:
+            for a in (self.act_table_dock, self.act_table_tab):
+                try:
+                    self.iface.addCustomActionForLayerType(a, "Multimapa", types[0], True)
+                except Exception:
+                    pass
         self.act_copy = QAction("Copiar a otro mapa…", win)
         self.act_move = QAction("Mover a otro mapa…", win)
         self.act_copy.triggered.connect(self.copy_selected_layers)
@@ -377,6 +401,10 @@ class MultiMapPlugin:
             prj.crsChanged.connect(self._on_project_crs_changed)
         except Exception:
             pass
+        try:    # las tablas se cierran ANTES de que QGIS borre las capas
+            prj.aboutToBeCleared.connect(self._close_all_tables)
+        except Exception:
+            pass
         self.canvas.destinationCrsChanged.connect(self._on_crs_changed)
         self.canvas.extentsChanged.connect(self._sync_floating_from_main)
         self.canvas.extentsChanged.connect(self._on_main_extent_changed)
@@ -398,8 +426,11 @@ class MultiMapPlugin:
 
     def unload(self):
         self._unloaded = True
-        self._release_hidden()
         self._show_map_view()
+        if self.tables is not None:
+            self.tables.shutdown()
+            self.tables = None
+        self._release_hidden()
         self._restore_native_new_layout_action()
         for designer in self._designers():
             try:
@@ -473,6 +504,7 @@ class MultiMapPlugin:
             (prj.readProject, self._on_read_project),
             (prj.projectSaved, self._after_save),
             (prj.crsChanged, self._on_project_crs_changed),
+            (prj.aboutToBeCleared, self._close_all_tables),
             (self.canvas.destinationCrsChanged, self._on_crs_changed),
             (self.canvas.extentsChanged, self._sync_floating_from_main),
             (self.canvas.extentsChanged, self._on_main_extent_changed),
@@ -497,7 +529,7 @@ class MultiMapPlugin:
                 self.iface.removePluginMenu(self.MENU, a)
             except Exception:
                 pass
-        for a in (self.act_copy, self.act_move):
+        for a in (self.act_copy, self.act_move, self.act_table_dock, self.act_table_tab):
             try:
                 self.iface.removeCustomActionForLayerType(a)
             except Exception:
@@ -620,7 +652,8 @@ class MultiMapPlugin:
     def _persist(self):
         st = {"v": 7, "active": self.active_id, "maps": self.maps, "stored": self.stored,
               "view_order": self._view_order or self._current_view_order(),
-              "link": self.link_mode, "side": self._side_ids()}
+              "link": self.link_mode, "side": self._side_ids(),
+              "tables": self.tables.state() if self.tables is not None else []}
         QgsProject.instance().writeEntry(KEY, "state", json.dumps(st))
 
     def _pick_map(self, title, label, exclude=None, default=None):
@@ -928,6 +961,8 @@ class MultiMapPlugin:
     def _drop_layers(self, ids):
         """Elimina capas definitivamente, esten en el registro o en el almacen."""
         reg = []
+        if self.tables is not None:
+            self.tables.close_layers(ids)
         self._forget_layer_links(ids)
         for lid in ids:
             if lid in self._hidden:
@@ -1515,13 +1550,18 @@ class MultiMapPlugin:
             bar.removeTab(0)
         available = {"map:" + m["id"]: ("map", m) for m in self.maps if self.is_map_open(m)}
         for name, layout in self._layouts_by_key.items():
-            available["layout:" + name] = ("layout", layout)
+            if self._qt_object_alive(layout):     # QGIS puede borrar el Layout antes de avisar
+                available["layout:" + name] = ("layout", layout)
+        for lid in (self.tables.tab_ids() if self.tables is not None else []):
+            available["table:" + lid] = ("table", self.tables.panes[lid])
         ordered = [key for key in self._view_order if key in available]
         ordered.extend(key for key in available if key not in ordered)
         for key in ordered:
             kind, item = available[key]
             if kind == "map":
                 bar.add_map_tab(self._tab_icon, item["name"], item["id"])
+            elif kind == "table":
+                bar.add_view_tab(table_icon(), item.title(), key, "Cerrar tabla")
             else:
                 bar.add_layout_tab(self._layout_icon, item.name(), item.name())
         selected = self.active_view_key or ("map:" + str(self.active_id) if self.active_id else "")
@@ -1535,10 +1575,13 @@ class MultiMapPlugin:
         self._ensure_layout_toolbar()
         available = {"map:" + m["id"] for m in self.maps if self.is_map_open(m)}
         available.update("layout:" + name for name in self._layouts_by_key)
-        ordered = [key for key in self._view_order if key in available]
+        if self.tables is not None:
+            available.update("table:" + lid for lid in self.tables.tab_ids())
+        # Layouts y tablas que aun no se han reabierto conservan su lugar en el orden.
+        ordered = [key for key in self._view_order
+                   if key in available or key.startswith(("layout:", "table:"))]
         ordered.extend(key for key in available if key not in ordered)
-        hidden = [key for key in self._view_order if key.startswith("layout:") and key not in available]
-        self._view_order = ordered + [key for key in hidden if key not in ordered]
+        self._view_order = list(dict.fromkeys(ordered))
         self._fill_tabbar(self.tabbar)
         self._fill_tabbar(self.layout_tabbar)
         self._refresh_catalog()
@@ -1550,6 +1593,7 @@ class MultiMapPlugin:
 
     def _show_designer_view(self, designer):
         window = designer.window()
+        self._return_strip()
         try:
             self._capture_map_strip_pos()
             if self.view_stack.indexOf(window) < 0:
@@ -1564,6 +1608,7 @@ class MultiMapPlugin:
             pass
 
     def _show_map_view(self, map_id=None):
+        self._return_strip()
         if self.view_stack is not None and self._map_page is not None:
             self.view_stack.setCurrentWidget(self._map_page)
         self._restore_main_chrome()
@@ -1676,6 +1721,9 @@ class MultiMapPlugin:
             if designer is not None:
                 self._show_designer_view(designer)
             return
+        if key.startswith("table:"):
+            self._show_table_view(key[6:])
+            return
         mid = self._tab_id(idx, bar)
         self._show_map_view(mid)
 
@@ -1695,13 +1743,15 @@ class MultiMapPlugin:
                 self._move_layout_to_screen(layout, screen_index)
         elif key.startswith("map:"):
             self._open_floating_map(self._tab_id(idx, bar), screen_index)
+        elif key.startswith("table:") and self.tables is not None:
+            self.tables.set_mode(key[6:], TABLE_DOCK)
 
     def _on_tab_moved(self, bar=None):
         order = self._current_view_order(bar)
         map_order = [key[4:] for key in order if key.startswith("map:")]
         self.maps.sort(key=lambda m: map_order.index(m["id"]) if m["id"] in map_order else len(map_order))
         hidden_layouts = [key for key in self._view_order
-                          if key.startswith("layout:") and key not in order]
+                          if key.startswith(("layout:", "table:")) and key not in order]
         self._view_order = order + hidden_layouts
         self._refresh_tabs()
         self._persist()
@@ -1792,6 +1842,9 @@ class MultiMapPlugin:
         if idx < 0:
             return
         key = self._tab_key(idx, target_bar)
+        if key.startswith("table:"):
+            self._table_tab_context(key[6:], target_bar.mapToGlobal(pos))
+            return
         menu = QMenu(target_bar)
         a_ren = menu.addAction("Renombrar")
         a_dup = None
@@ -2248,6 +2301,10 @@ class MultiMapPlugin:
 
     def _on_tab_close(self, idx, bar=None):
         key = self._tab_key(idx, bar) if idx >= 0 else ""
+        if key.startswith("table:"):
+            if self.tables is not None:
+                self.tables.close(key[6:])
+            return
         if key.startswith("layout:"):
             layout = self._layouts_by_key.get(key[7:])
             designer = self._designer_by_layout.get(id(layout)) if layout is not None else None
@@ -2260,6 +2317,142 @@ class MultiMapPlugin:
         map_id = self._tab_id(idx, bar) if idx >= 0 else None
         if map_id:
             self.close_map_view(map_id)
+
+    # ------------------------------------------------------ tablas de atributos
+    def strip_height(self):
+        """Alto del hueco para la barra de pestañas en una tabla en pestaña (0 si va en un panel)."""
+        return self.tabbar.row_height() if self.placer is not None else 0
+
+    def _close_all_tables(self, *_):
+        """Cierre por cambio de proyecto: no es una decision del usuario y no se guarda."""
+        if self.tables is not None and self.tables.panes:
+            self._closing_tables = True
+            try:
+                self.tables.close_all()
+            finally:
+                self._closing_tables = False
+
+    def _persist_soon(self):
+        if not self._loading and not self._closing_tables and self.maps:
+            self._persist()
+
+    def open_table(self, layer=None, mode=TABLE_DOCK):
+        """Abre la tabla de atributos de 'layer' (o de la capa activa) abajo o en pestaña."""
+        if self.tables is None:
+            return None
+        layer = layer or self.iface.activeLayer()
+        if not isinstance(layer, QgsVectorLayer):
+            self._warn("Selecciona una capa vectorial en el panel de capas para abrir su tabla.")
+            return None
+        pane = self.tables.open(layer, mode)
+        self._persist_soon()
+        return pane
+
+    def _fill_table_menu(self, menu):
+        menu.clear()
+        layer = self.iface.activeLayer()
+        if isinstance(layer, QgsVectorLayer):
+            a = menu.addAction(table_icon(), "Abrir «%s» abajo" % layer.name())
+            a.triggered.connect(lambda _c=False, l=layer: self.open_table(l, TABLE_DOCK))
+            a = menu.addAction(table_icon(), "Abrir «%s» en pestaña" % layer.name())
+            a.triggered.connect(lambda _c=False, l=layer: self.open_table(l, TABLE_TAB))
+        else:
+            a = menu.addAction("Selecciona una capa vectorial en el panel de capas")
+            a.setEnabled(False)
+        others = [l for l in self._active_layers()
+                  if isinstance(l, QgsVectorLayer) and l is not layer]
+        if others:
+            sub = menu.addMenu("Otra capa de este mapa")
+            for l in others:
+                s2 = sub.addMenu(l.name())
+                a = s2.addAction("Abajo")
+                a.triggered.connect(lambda _c=False, x=l: self.open_table(x, TABLE_DOCK))
+                a = s2.addAction("En pestaña")
+                a.triggered.connect(lambda _c=False, x=l: self.open_table(x, TABLE_TAB))
+        if self.tables is not None and self.tables.panes:
+            menu.addSeparator()
+            a = menu.addAction("Mostrar el panel de tablas de abajo")
+            a.setEnabled(bool(self.tables.dock.panes()))
+            a.triggered.connect(lambda *_: (self.tables.dock.show(), self.tables.dock.raise_()))
+            a = menu.addAction("Cerrar todas las tablas")
+            a.triggered.connect(lambda *_: (self._close_all_tables(), self._persist_soon()))
+
+    def _table_tab_context(self, lid, global_pos):
+        menu = QMenu(self.iface.mainWindow())
+        a_dock = menu.addAction("Llevar abajo (panel de tablas)")
+        menu.addSeparator()
+        a_close = menu.addAction("Cerrar tabla")
+        run = getattr(menu, "exec", None) or menu.exec_
+        chosen = run(global_pos)
+        if chosen is a_dock:
+            self.tables.set_mode(lid, TABLE_DOCK)
+        elif chosen is a_close:
+            self.tables.close(lid)
+
+    def add_table_page(self, lid, page, show=True):
+        """La tabla pasa a ser una pestaña: su pagina entra en la vista central."""
+        key = "table:" + lid
+        if self.view_stack is not None:
+            self.view_stack.addWidget(page)
+        if key not in self._view_order:
+            self._view_order.append(key)
+        self._refresh_tabs()
+        if show:
+            self.show_table_tab(lid)
+        self._persist_soon()
+
+    def show_table_tab(self, lid):
+        self.active_view_key = "table:" + lid
+        self._sync_tab()
+        self._show_table_view(lid)
+
+    def _show_table_view(self, lid):
+        page = self.tables.pages.get(lid) if self.tables is not None else None
+        if page is None or self.view_stack is None:
+            return
+        self.active_view_key = "table:" + lid
+        self._restore_main_chrome()
+        self._active_designer = None
+        self.view_stack.setCurrentWidget(page)
+        if self.placer is not None:     # la barra de pestañas viaja a la tabla, en el mismo lugar
+            self.strip.setParent(page.header)
+            page.fit_strip()
+            self.strip.show()
+            QTimer.singleShot(0, lambda pg=page: self._qt_object_alive(pg) and pg.fit_strip())
+        self.iface.mainWindow().show()
+
+    def _return_strip(self):
+        """Devuelve la barra de pestañas a su sitio sobre el lienzo."""
+        if self.placer is None or not self._qt_object_alive(self.strip):
+            return
+        if self.strip.parent() is not self.placer.host:
+            self.strip.setParent(self.placer.host)
+            self.placer.place()
+            self.strip.show()
+
+    def remove_table_page(self, lid, page):
+        if self.view_stack is None:
+            return
+        if self.strip.parent() is page.header:
+            self._return_strip()
+        if self.view_stack.currentWidget() is page:
+            self.view_stack.setCurrentWidget(self._map_page)
+            self._show_map_view()
+        try:
+            self.view_stack.removeWidget(page)
+        except RuntimeError:
+            pass
+
+    def table_tab_removed(self, lid):
+        key = "table:" + lid
+        if key in self._view_order and not self._closing_tables:
+            self._view_order.remove(key)
+        if self.active_view_key == key:
+            self.active_view_key = "map:" + str(self.active_id) if self.active_id else None
+            self._show_map_view()
+        if not self._unloaded:
+            self._refresh_tabs()
+            self._persist_soon()
 
     # ------------------------------------------------ abrir / cerrar / eliminar
     def _neighbor_open_map(self, map_id):
@@ -2287,7 +2480,7 @@ class MultiMapPlugin:
                 self._warn("Debe quedar al menos un mapa abierto. Abre otro desde el Catálogo "
                            "antes de cerrar este.")
                 return False
-            in_map_view = not (self.active_view_key or "").startswith("layout:")
+            in_map_view = (self.active_view_key or "map:").startswith("map:")
             if not self.activate(neighbor):      # cancelado por capas en edicion
                 return False
             if in_map_view:
@@ -2339,7 +2532,7 @@ class MultiMapPlugin:
             neighbor = self._neighbor_open_map(map_id)
             if neighbor is None:    # ningun otro abierto: se abre el siguiente mapa del proyecto
                 neighbor = next(o["id"] for o in self.maps if o["id"] != map_id)
-            in_map_view = not (self.active_view_key or "").startswith("layout:")
+            in_map_view = (self.active_view_key or "map:").startswith("map:")
             if not self.activate(neighbor, save_view=False):   # 'm' pasa a inactivo
                 return False                                   # (cancelo por capas en edicion)
             if in_map_view:
@@ -2879,6 +3072,8 @@ class MultiMapPlugin:
         # Al sacar capas del registro QGIS hace que los elementos de layout las suelten: se
         # vuelven a enlazar los de TODOS los mapas (los del recien ocultado quedaron vacios).
         self._refresh_bound_layout_items()
+        if self.tables is not None:
+            self.tables.refresh_all()
         if persist:
             self._persist()
         return True
@@ -3602,6 +3797,7 @@ class MultiMapPlugin:
     # -------------------------------------------------------------- signals
     def _on_cleared(self, *_):
         self._loading = True
+        self._close_all_tables()
         self._hidden.clear()
         self._parked_relations.clear()
         self._parked_themes.clear()
@@ -3695,6 +3891,8 @@ class MultiMapPlugin:
         self._view_order = []
         self.link_mode = "none"
         self._pending_side = []
+        self._pending_tables = []
+        self._close_all_tables()
         raw, ok = QgsProject.instance().readEntry(KEY, "state", "")
         if ok and raw:
             try:
@@ -3704,6 +3902,7 @@ class MultiMapPlugin:
                 self._view_order = [str(k) for k in st.get("view_order", []) if isinstance(k, str)]
                 self.link_mode = st.get("link", "none") if st.get("link") in ("none", "center", "scale") else "none"
                 self._pending_side = [str(k) for k in st.get("side", []) if isinstance(k, str)]
+                self._pending_tables = [t for t in st.get("tables", []) if isinstance(t, dict)]
                 if maps and isinstance(stored, dict):   # formato v0.5
                     self.maps = maps
                     ids = set(m["id"] for m in maps)
@@ -3740,3 +3939,7 @@ class MultiMapPlugin:
         for mid in side:            # vistas acopladas que estaban abiertas al guardar
             if mid != self.active_id and self._get(mid) is not None:
                 self.open_side_map(mid, persist=False)
+        tables, self._pending_tables = self._pending_tables, []
+        if tables and self.tables is not None:   # tablas que estaban abiertas al guardar
+            self.tables.restore(tables)
+            self._refresh_tabs()

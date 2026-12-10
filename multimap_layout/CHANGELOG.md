@@ -1,5 +1,15 @@
 # Cambios
 
+## 1.5.0
+- **Tabla de atributos al estilo ArcGIS Pro.** Botón **Tabla** en la barra de pestañas (y clic derecho en la capa >
+  Multimapa): se abre **abajo**, en un panel con una pestaña por tabla, o como **pestaña independiente** junto a los mapas y
+  Layouts. Se cambia de un modo a otro con el botón de la tabla, el clic derecho de su pestaña o arrastrando la pestaña fuera
+  de la barra.
+- La tabla trae edición (alternar, guardar, borrar seleccionadas), selección (todo, invertir, quitar), zoom y desplazamiento a
+  la selección, filtros (todas, seleccionadas, visibles en el mapa, editadas) y filtro por expresión, y vista de formulario.
+- Si la capa es de un mapa que no está activo, la tabla se puede consultar y ofrece activar su mapa para editar o hacer zoom.
+- Las tablas abiertas (y su modo) se guardan con el proyecto; se cierran solas si se quita la capa o se elimina su mapa.
+
 ## 1.4.0
 - Vista de Layout: las pestañas quedan en el **mismo lugar** que en la vista de mapas (se realinean si cambia el ancho de los
   paneles). El espacio de la izquierda lo ocupan las herramientas de plantillas: Guardar, Nueva y Aplicar.

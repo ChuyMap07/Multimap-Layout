@@ -27,7 +27,10 @@ def run():
         if shot: win.grab().save(shot + "_layout.png")
         ck("pestañas en el mismo lugar (x)", abs(mpos.x() - lpos.x()) <= 2, (mpos.x(), lpos.x()))
         ck("pestañas en el mismo lugar (y)", abs(mpos.y() - lpos.y()) <= 2, (mpos.y(), lpos.y()))
-        ck("plantillas completas visibles", p._tpl_full.isVisible(), [b.text() for b in p._tpl_buttons])
+        # Con espacio salen Guardar/Nueva/Aplicar; en una ventana angosta, el menú compacto «Plantillas».
+        ck("plantillas visibles (completas o menú)", p._tpl_full.isVisible() != p.layout_templates.isVisible()
+           and (p._tpl_full.isVisible() or p._layout_filler.width() < p._tpl_full.sizeHint().width() + 8),
+           (p._tpl_full.isVisible(), p.layout_templates.isVisible(), p._layout_filler.width()))
         ck("boton Catálogo en Layout", p.layout_catalog.isVisible())
         p.toggle_catalog(); pump(); hidden = not p.catalog.isVisible()
         p.toggle_catalog(); pump()

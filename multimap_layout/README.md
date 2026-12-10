@@ -1,4 +1,4 @@
-# Multimap Layout 1.4.0
+# Multimap Layout 1.5.0
 
 Pestañas de mapas independientes y de Layout en un mismo proyecto de QGIS, al estilo de ArcGIS Pro.
 Compatible con QGIS 3.22 en adelante, incluido QGIS 4 (Qt6). Pruebas automáticas en QGIS 3.34 (ver `tests/`).
@@ -20,12 +20,23 @@ proyecto, de modo que QGIS y los demás complementos solo ven las capas del mapa
 - Al elegir un Layout, el diseñador se integra en la ventana principal y las pestañas quedan **en el mismo lugar** que en la
   vista de mapas. El espacio a su izquierda lo ocupan las herramientas de plantillas (Guardar / Nueva / Aplicar). Elegir un mapa
   vuelve al lienzo principal.
-- Botones a la derecha de la barra: **Lado a lado** (elige qué mapa ver junto al lienzo), **Enlazar** (navegación enlazada) y
-  **Catálogo** (muestra u oculta el panel). El Catálogo también está en la barra de Complementos y en el menú del complemento.
+- Botones a la derecha de la barra: **Tabla** (tabla de atributos), **Lado a lado** (elige qué mapa ver junto al lienzo),
+  **Enlazar** (navegación enlazada) y **Catálogo** (muestra u oculta el panel). El Catálogo también está en la barra de Complementos y en el menú del complemento.
 - Clic derecho: renombrar y cerrar; en mapas también duplicar, abrir al lado y abrir en otra pantalla. Se pueden arrastrar
   pestañas fuera de la barra para abrir mapas en ventana propia o mover Layouts a otro monitor.
 - **Enlazar**: navegación enlazada entre el lienzo principal, las vistas lado a lado y las ventanas: *Sin enlazar*, *Enlazar
   centro* o *Enlazar centro y escala*. El centro se transforma entre los CRS de cada mapa.
+
+## Tabla de atributos
+- Botón **Tabla** de la barra (o clic derecho en una capa > Multimapa > *Abrir tabla de atributos*). Por defecto la tabla se
+  abre **abajo**, en el panel *Tablas de atributos*, con una pestaña por tabla, como en ArcGIS Pro. El panel se puede mover a
+  otro borde o dejar flotante, como cualquier panel de QGIS.
+- **En pestaña** (botón de la tabla o clic derecho en su pestaña de abajo) la convierte en una pestaña independiente junto a los
+  mapas y Layouts; **Abajo** (o clic derecho en la pestaña, o arrastrarla fuera de la barra) la devuelve al panel.
+- Herramientas: alternar edición, guardar, borrar seleccionadas, seleccionar todo / invertir / quitar, zoom y desplazar a la
+  selección, mostrar todas / seleccionadas / visibles en el mapa / editadas, filtro por expresión (Enter) y vista de formulario.
+- La tabla de una capa de otro mapa se puede consultar; para editarla o hacer zoom se activa su mapa (botón en el aviso; el
+  zoom lo hace solo). Las tablas abiertas se guardan con el proyecto.
 
 ## Vistas lado a lado
 - Botón **Lado a lado** de la barra (o pestaña / Catálogo > clic derecho > **Abrir al lado**): el mapa se acopla a la derecha del lienzo principal, dentro de la
