@@ -62,7 +62,9 @@ try:
 except ImportError:  # PyQt5 sin shim
     from qgis.PyQt.QtWidgets import QAction
 
-from .attribute_table import DOCK as TABLE_DOCK, TAB as TABLE_TAB, TableManager, table_icon
+from .attribute_table import (DOCK as TABLE_DOCK, TAB as TABLE_TAB, WINDOW as TABLE_WINDOW, TableManager,
+                              default_mode as table_default_mode, set_default_mode as set_table_default_mode,
+                              table_icon)
 from .catalog import CatalogDock
 from .common import FLAT, KEY, NONE, PROP, SKIP, qenum
 from .dialogs import LayoutDialog, TabNameEdit
@@ -2336,8 +2338,9 @@ class MultiMapPlugin:
         if not self._loading and not self._closing_tables and self.maps:
             self._persist()
 
-    def open_table(self, layer=None, mode=TABLE_DOCK):
-        """Abre la tabla de atributos de 'layer' (o de la capa activa) abajo o en pestaña."""
+    def open_table(self, layer=None, mode=None):
+        """Abre la tabla de atributos de QGIS de 'layer' (o de la capa activa): abajo, en pestaña
+        o en su ventana normal (por defecto, donde diga «Al abrir una tabla»)."""
         if self.tables is None:
             return None
         layer = layer or self.iface.activeLayer()
@@ -2350,12 +2353,12 @@ class MultiMapPlugin:
 
     def _fill_table_menu(self, menu):
         menu.clear()
+        places = ((TABLE_DOCK, "abajo"), (TABLE_TAB, "en pestaña"), (TABLE_WINDOW, "en ventana normal"))
         layer = self.iface.activeLayer()
         if isinstance(layer, QgsVectorLayer):
-            a = menu.addAction(table_icon(), "Abrir «%s» abajo" % layer.name())
-            a.triggered.connect(lambda _c=False, l=layer: self.open_table(l, TABLE_DOCK))
-            a = menu.addAction(table_icon(), "Abrir «%s» en pestaña" % layer.name())
-            a.triggered.connect(lambda _c=False, l=layer: self.open_table(l, TABLE_TAB))
+            for mode, text in places:
+                a = menu.addAction(table_icon(), "Abrir «%s» %s" % (layer.name(), text))
+                a.triggered.connect(lambda _c=False, l=layer, m=mode: self.open_table(l, m))
         else:
             a = menu.addAction("Selecciona una capa vectorial en el panel de capas")
             a.setEnabled(False)
@@ -2365,27 +2368,37 @@ class MultiMapPlugin:
             sub = menu.addMenu("Otra capa de este mapa")
             for l in others:
                 s2 = sub.addMenu(l.name())
-                a = s2.addAction("Abajo")
-                a.triggered.connect(lambda _c=False, x=l: self.open_table(x, TABLE_DOCK))
-                a = s2.addAction("En pestaña")
-                a.triggered.connect(lambda _c=False, x=l: self.open_table(x, TABLE_TAB))
+                for mode, text in places:
+                    a = s2.addAction(text[0].upper() + text[1:])
+                    a.triggered.connect(lambda _c=False, x=l, m=mode: self.open_table(x, m))
+        menu.addSeparator()
+        sub = menu.addMenu("Al abrir una tabla (F6, menú de la capa…)")
+        current = table_default_mode()
+        for mode, text in ((TABLE_DOCK, "Abajo (como ArcGIS Pro)"), (TABLE_TAB, "En pestaña"),
+                           (TABLE_WINDOW, "En ventana normal de QGIS")):
+            a = sub.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(mode == current)
+            a.triggered.connect(lambda _c=False, m=mode: set_table_default_mode(m))
         if self.tables is not None and self.tables.panes:
-            menu.addSeparator()
             a = menu.addAction("Mostrar el panel de tablas de abajo")
             a.setEnabled(bool(self.tables.dock.panes()))
             a.triggered.connect(lambda *_: (self.tables.dock.show(), self.tables.dock.raise_()))
             a = menu.addAction("Cerrar todas las tablas")
-            a.triggered.connect(lambda *_: (self._close_all_tables(), self._persist_soon()))
+            a.triggered.connect(lambda *_: self.tables.close_all())
 
     def _table_tab_context(self, lid, global_pos):
         menu = QMenu(self.iface.mainWindow())
         a_dock = menu.addAction("Llevar abajo (panel de tablas)")
+        a_win = menu.addAction("Abrir en ventana normal de QGIS")
         menu.addSeparator()
         a_close = menu.addAction("Cerrar tabla")
         run = getattr(menu, "exec", None) or menu.exec_
         chosen = run(global_pos)
         if chosen is a_dock:
             self.tables.set_mode(lid, TABLE_DOCK)
+        elif chosen is a_win:
+            self.tables.set_mode(lid, TABLE_WINDOW)
         elif chosen is a_close:
             self.tables.close(lid)
 

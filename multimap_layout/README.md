@@ -1,4 +1,4 @@
-# Multimap Layout 1.5.0
+# Multimap Layout 1.5.1
 
 Pestañas de mapas independientes y de Layout en un mismo proyecto de QGIS, al estilo de ArcGIS Pro.
 Compatible con QGIS 3.22 en adelante, incluido QGIS 4 (Qt6). Pruebas automáticas en QGIS 3.34 (ver `tests/`).
@@ -28,15 +28,17 @@ proyecto, de modo que QGIS y los demás complementos solo ven las capas del mapa
   centro* o *Enlazar centro y escala*. El centro se transforma entre los CRS de cada mapa.
 
 ## Tabla de atributos
-- Botón **Tabla** de la barra (o clic derecho en una capa > Multimapa > *Abrir tabla de atributos*). Por defecto la tabla se
-  abre **abajo**, en el panel *Tablas de atributos*, con una pestaña por tabla, como en ArcGIS Pro. El panel se puede mover a
-  otro borde o dejar flotante, como cualquier panel de QGIS.
-- **En pestaña** (botón de la tabla o clic derecho en su pestaña de abajo) la convierte en una pestaña independiente junto a los
-  mapas y Layouts; **Abajo** (o clic derecho en la pestaña, o arrastrarla fuera de la barra) la devuelve al panel.
-- Herramientas: alternar edición, guardar, borrar seleccionadas, seleccionar todo / invertir / quitar, zoom y desplazar a la
-  selección, mostrar todas / seleccionadas / visibles en el mapa / editadas, filtro por expresión (Enter) y vista de formulario.
-- La tabla de una capa de otro mapa se puede consultar; para editarla o hacer zoom se activa su mapa (botón en el aviso; el
-  zoom lo hace solo). Las tablas abiertas se guardan con el proyecto.
+- Es la **tabla original de QGIS**, con todas sus herramientas (calculadora de campos, formato condicional, filtros, formulario…).
+  Multimap decide dónde se muestra:
+  - **Abajo** (por defecto, como en ArcGIS Pro): panel *Tablas de atributos* con una pestaña por tabla. El panel se puede mover
+    a otro borde o dejar flotante.
+  - **En pestaña**: pestaña independiente junto a los mapas y Layouts.
+  - **Ventana**: la ventana normal de QGIS, como siempre.
+- Se abre con el botón **Tabla ▾** de la barra, o de la forma normal de QGIS (F6, clic derecho en la capa > *Abrir tabla de
+  atributos*). **Tabla ▾ > Al abrir una tabla** elige a dónde van las tablas que se abren de la forma normal.
+- Los botones **En pestaña / Abajo / Ventana** de cada tabla (o el clic derecho en su pestaña) la cambian de lugar.
+- La tabla de una capa de otro mapa se puede consultar; el aviso ofrece activar su mapa para editarla o hacer zoom.
+  Las tablas abiertas (abajo o en pestaña) se guardan con el proyecto.
 
 ## Vistas lado a lado
 - Botón **Lado a lado** de la barra (o pestaña / Catálogo > clic derecho > **Abrir al lado**): el mapa se acopla a la derecha del lienzo principal, dentro de la

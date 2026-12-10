@@ -1,5 +1,14 @@
 # Cambios
 
+## 1.5.1
+- La tabla de atributos ahora es la **tabla original de QGIS** (calculadora de campos, formato condicional, filtros
+  avanzados, formulario, copiar y pegar, etc.). Multimap solo decide dónde se ve: **abajo**, **en pestaña** o en su
+  **ventana normal** de QGIS.
+- Las tablas abiertas de la forma normal (F6, clic derecho en la capa > Abrir tabla de atributos, botón de la barra de QGIS)
+  también van al lugar elegido en **Tabla ▾ > Al abrir una tabla** (por defecto, abajo; o elige *En ventana normal de QGIS*
+  para que QGIS se comporte como siempre).
+- Al descargar el complemento las tablas abiertas vuelven a su ventana normal.
+
 ## 1.5.0
 - **Tabla de atributos al estilo ArcGIS Pro.** Botón **Tabla** en la barra de pestañas (y clic derecho en la capa >
   Multimapa): se abre **abajo**, en un panel con una pestaña por tabla, o como **pestaña independiente** junto a los mapas y

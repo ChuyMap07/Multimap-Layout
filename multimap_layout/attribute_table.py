@@ -1,196 +1,193 @@
 # -*- coding: utf-8 -*-
-"""Tablas de atributos al estilo ArcGIS Pro.
+"""Tablas de atributos al estilo ArcGIS Pro, con la tabla ORIGINAL de QGIS.
 
-* Por defecto se abren ABAJO, en un panel con una pestaña por tabla (como el panel de
-  tablas de ArcGIS Pro). El panel se puede mover a cualquier borde o dejar flotante.
-* Cualquier tabla puede pasar a ser una PESTAÑA INDEPENDIENTE, junto a las de mapas y
-  Layouts, y volver abajo cuando se quiera.
-* Cada tabla sigue a su capa: si la capa es de un mapa que no está activo, la tabla se
-  puede consultar, pero para editar o hacer zoom hay que activar su mapa (un botón lo hace).
+Se usa la misma tabla de atributos de QGIS (calculadora de campos, formato condicional,
+filtros, formulario, etc.). Multimap solo decide DÓNDE se muestra:
+
+* ``dock``   abajo, en el panel «Tablas de atributos» (una pestaña por tabla, como ArcGIS Pro);
+* ``tab``    como pestaña independiente junto a los mapas y Layouts;
+* ``window`` en su ventana normal de QGIS, como siempre.
+
+Las tablas que se abren de la forma normal de QGIS (F6, clic derecho en la capa > Abrir tabla
+de atributos, botón de la barra de herramientas, otros complementos...) también se reciben y
+van al lugar elegido en «Al abrir una tabla» (por defecto, abajo).
 """
-from qgis.core import QgsApplication, QgsExpression, QgsExpressionContext, QgsExpressionContextUtils, QgsFeatureRequest
-from qgis.gui import QgsAttributeEditorContext, QgsAttributeTableFilterModel, QgsDualView
-from qgis.PyQt.QtCore import QSize, Qt, pyqtSignal
+import itertools
+
+from qgis.core import QgsProject, QgsSettings, QgsVectorLayer
+from qgis.PyQt.QtCore import QEvent, QObject, Qt, QTimer, pyqtSignal
 from qgis.PyQt.QtWidgets import (
-    QComboBox,
+    QDialog,
     QDockWidget,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMenu,
     QPushButton,
     QTabWidget,
-    QToolBar,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-try:
-    from qgis.PyQt import sip
-except ImportError:  # pragma: no cover
-    import sip
-
 from .common import qenum
 
 DOCK = "dock"
 TAB = "tab"
+WINDOW = "window"
+MODES = (DOCK, TAB, WINDOW)
+NATIVE = "QgsAttributeTableDialog"
+SETTING = "multimap_layout/table_mode"
 
 
 def table_icon():
+    from qgis.core import QgsApplication
     return QgsApplication.getThemeIcon("/mActionOpenTable.svg")
 
 
 def _icon(name):
+    from qgis.core import QgsApplication
     return QgsApplication.getThemeIcon(name)
 
 
-def _filter_mode(name):
-    return qenum(QgsAttributeTableFilterModel, "FilterMode", name)
+def default_mode():
+    mode = QgsSettings().value(SETTING, DOCK)
+    return mode if mode in MODES else DOCK
 
 
-def _view_mode(name):
-    return qenum(QgsDualView, "ViewMode", name)
+def set_default_mode(mode):
+    if mode in MODES:
+        QgsSettings().setValue(SETTING, mode)
 
 
-class AttributeTablePane(QWidget):
-    """Una tabla de atributos (QgsDualView) con su barra de herramientas."""
+def _alive(obj):
+    if obj is None:
+        return False
+    try:
+        obj.objectName()
+        return True
+    except RuntimeError:
+        return False
 
-    moveRequested = pyqtSignal(str)     # "tab" | "dock"
-    closeRequested = pyqtSignal()
 
-    FILTERS = (("ShowAll", "Todas las entidades"),
-               ("ShowSelected", "Solo seleccionadas"),
-               ("ShowVisible", "Visibles en el mapa"),
-               ("ShowEdited", "Editadas y nuevas"))
+def _is_native(widget):
+    try:
+        return widget.metaObject().className() == NATIVE
+    except RuntimeError:
+        return False
 
-    def __init__(self, manager, layer, parent=None):
+
+class TablePane(QWidget):
+    """Envoltorio de una tabla de QGIS: aviso de mapa inactivo + botones Abajo/En pestaña/Ventana."""
+
+    moveRequested = pyqtSignal(str)
+
+    def __init__(self, manager, uid, native, layer, parent=None):
         super().__init__(parent)
         self.manager = manager
         self.plugin = manager.plugin
+        self.uid = uid
+        self.native = native
         self.layer = layer
         self.layer_id = layer.id()
-        self.mode = DOCK
+        self.container = native.parentWidget()     # dialogo / panel propio de QGIS (se oculta)
+        self.mode = None
         self._closed = False
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        tb = QToolBar(self)
-        tb.setIconSize(QSize(18, 18))
-        self.toolbar = tb
-        self.a_edit = tb.addAction(_icon("/mActionToggleEditing.svg"), "Alternar edición")
-        self.a_edit.setCheckable(True)
-        self.a_edit.triggered.connect(self._toggle_edit)
-        self.a_save = tb.addAction(_icon("/mActionSaveEdits.svg"), "Guardar cambios")
-        self.a_save.triggered.connect(self._save_edits)
-        self.a_delete = tb.addAction(_icon("/mActionDeleteSelectedFeatures.svg"), "Borrar entidades seleccionadas")
-        self.a_delete.triggered.connect(self._delete_selected)
-        tb.addSeparator()
-        a = tb.addAction(_icon("/mActionSelectAll.svg"), "Seleccionar todo")
-        a.triggered.connect(lambda *_: self.layer.selectAll())
-        a = tb.addAction(_icon("/mActionInvertSelection.svg"), "Invertir selección")
-        a.triggered.connect(lambda *_: self.layer.invertSelection())
-        a = tb.addAction(_icon("/mActionDeselectActiveLayer.svg"), "Quitar selección")
-        a.triggered.connect(lambda *_: self.layer.removeSelection())
-        tb.addSeparator()
-        self.a_zoom = tb.addAction(_icon("/mActionZoomToSelected.svg"), "Zoom a la selección")
-        self.a_zoom.triggered.connect(lambda *_: self._go_to_selection(zoom=True))
-        self.a_pan = tb.addAction(_icon("/mActionPanToSelected.svg"), "Desplazar a la selección")
-        self.a_pan.triggered.connect(lambda *_: self._go_to_selection(zoom=False))
-        tb.addSeparator()
-        self.filter_combo = QComboBox(tb)
-        for _key, text in self.FILTERS:
-            self.filter_combo.addItem(text)
-        self.filter_combo.setToolTip("Qué entidades mostrar")
-        self.filter_combo.currentIndexChanged.connect(self._apply_filter_mode)
-        tb.addWidget(self.filter_combo)
-        self.search = QLineEdit(tb)
-        self.search.setPlaceholderText("Filtrar con expresión, p. ej. \"poblacion\" > 1000  (Enter)")
-        self.search.setClearButtonEnabled(True)
-        self.search.setMinimumWidth(220)
-        self.search.returnPressed.connect(self._apply_expression)
-        self.search.textChanged.connect(lambda t: t or self._apply_filter_mode())
-        tb.addWidget(self.search)
-        tb.addSeparator()
-        self.a_form = tb.addAction(_icon("/mActionFormView.svg"), "Vista de formulario")
-        self.a_form.setCheckable(True)
-        self.a_form.triggered.connect(self._toggle_form)
-        # "Abajo / En pestaña" y "Cerrar" quedan fuera de la barra: siempre visibles aunque la
-        # barra no quepa y esconda herramientas en su menu ».
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 4, 0)
-        top.setSpacing(2)
-        top.addWidget(tb, 1)
+        bar = QHBoxLayout()
+        bar.setContentsMargins(6, 2, 4, 2)
+        bar.setSpacing(2)
+        self.banner_label = QLabel(self)
+        self.banner_label.setWordWrap(True)
+        self.banner_btn = QPushButton(self)
+        self.banner_btn.clicked.connect(self._activate_owner)
+        bar.addWidget(self.banner_label, 1)
+        bar.addWidget(self.banner_btn)
         self.btn_move = QToolButton(self)
         self.btn_move.setAutoRaise(True)
         self.btn_move.setToolButtonStyle(qenum(Qt, "ToolButtonStyle", "ToolButtonTextBesideIcon"))
-        self.btn_move.clicked.connect(self._request_move)
-        top.addWidget(self.btn_move)
+        self.btn_move.clicked.connect(lambda *_: self.moveRequested.emit(DOCK if self.mode == TAB else TAB))
+        bar.addWidget(self.btn_move)
+        self.btn_window = QToolButton(self)
+        self.btn_window.setAutoRaise(True)
+        self.btn_window.setText("Ventana")
+        self.btn_window.setToolButtonStyle(qenum(Qt, "ToolButtonStyle", "ToolButtonTextBesideIcon"))
+        self.btn_window.setToolTip("Abrir en la ventana normal de QGIS")
+        self.btn_window.clicked.connect(lambda *_: self.moveRequested.emit(WINDOW))
+        bar.addWidget(self.btn_window)
         self.btn_close = QToolButton(self)
         self.btn_close.setAutoRaise(True)
-        self.btn_close.setText("\u2715")
+        self.btn_close.setText("✕")
         self.btn_close.setToolTip("Cerrar tabla")
-        self.btn_close.clicked.connect(lambda *_: self.closeRequested.emit())
-        top.addWidget(self.btn_close)
-        lay.addLayout(top)
-
-        # Aviso cuando la capa es de un mapa que no esta activo.
-        self.banner = QWidget(self)
-        bl = QHBoxLayout(self.banner)
-        bl.setContentsMargins(8, 3, 8, 3)
-        self.banner_label = QLabel(self.banner)
-        self.banner_btn = QPushButton("Activar mapa", self.banner)
-        self.banner_btn.clicked.connect(self._activate_owner)
-        bl.addWidget(self.banner_label, 1)
-        bl.addWidget(self.banner_btn)
-        self.banner.setStyleSheet("background: rgba(230, 160, 30, 60);")
-        lay.addWidget(self.banner)
-
-        self.dual = QgsDualView(self)
-        context = QgsAttributeEditorContext()
-        try:
-            context.setVectorLayerTools(self.plugin.iface.vectorLayerTools())
-        except Exception:
-            pass
-        try:
-            context.setMapCanvas(self.plugin.canvas)
-        except Exception:
-            pass
-        try:
-            context.setMainMessageBar(self.plugin.iface.messageBar())
-        except Exception:
-            pass
-        self.dual.init(layer, self.plugin.canvas, QgsFeatureRequest(), context)
-        self.dual.setView(_view_mode("AttributeTable"))
-        lay.addWidget(self.dual, 1)
-
-        self.status = QLabel(self)
-        self.status.setContentsMargins(6, 2, 6, 2)
-        lay.addWidget(self.status)
+        self.btn_close.clicked.connect(lambda *_: self.manager.close(self.uid))
+        bar.addWidget(self.btn_close)
+        self.header = QWidget(self)
+        self.header.setLayout(bar)
+        lay.addWidget(self.header)
+        self.body = QVBoxLayout()
+        self.body.setContentsMargins(0, 0, 0, 0)
+        lay.addLayout(self.body, 1)
+        self.take_native(native)
 
         self._layer_slots = []
-        for sig, slot in ((layer.selectionChanged, self._update_status),
-                          (layer.editingStarted, self.refresh),
-                          (layer.editingStopped, self.refresh),
-                          (layer.featureAdded, self._update_status),
-                          (layer.featureDeleted, self._update_status),
-                          (layer.nameChanged, self._on_name_changed),
-                          (layer.willBeDeleted, self._on_layer_deleted)):
+        for sig, slot in ((layer.nameChanged, lambda *_: self.manager.title_changed(self)),
+                          (layer.willBeDeleted, lambda *_: self.manager.close(self.uid))):
             try:
                 sig.connect(slot)
                 self._layer_slots.append((sig, slot))
             except Exception:
                 pass
+
+    # ------------------------------------------------------------ tabla nativa
+    def take_native(self, native):
+        """Mete la tabla de QGIS en el envoltorio y oculta su ventana original."""
+        self.native = native
+        container = native.parentWidget()
+        if container is not None and container is not self:
+            self.container = container
+        native.setProperty("mm_pane", self.uid)
+        self.body.addWidget(native)
+        native.show()
+        if _alive(self.container) and self.container is not self:
+            self.container.hide()
         try:
-            self.dual.filterChanged.connect(self._update_status)
+            native.destroyed.connect(self._on_native_destroyed)
         except Exception:
             pass
-        self.set_mode(DOCK)
-        self.refresh()
 
-    # ----------------------------------------------------------- estado
+    def _on_native_destroyed(self, *_):
+        self.manager.forget(self.uid)
+
+    def release(self):
+        """Devuelve la tabla a su ventana normal de QGIS."""
+        native = self.native
+        self.native = None
+        if not _alive(native):
+            return
+        native.setProperty("mm_pane", None)
+        native.setProperty("mm_free", True)
+        try:
+            native.destroyed.disconnect(self._on_native_destroyed)
+        except Exception:
+            pass
+        box = self.container
+        if _alive(box) and isinstance(box, QDockWidget):
+            box.setWidget(native)
+            box.show()
+            box.raise_()
+        elif _alive(box) and box.layout() is not None:
+            box.layout().addWidget(native)
+            native.show()
+            box.show()
+            box.raise_()
+        else:
+            native.setParent(self.plugin.iface.mainWindow(), qenum(Qt, "WindowType", "Window"))
+            native.show()
+
+    # ---------------------------------------------------------------- estado
     def title(self):
         try:
             return self.layer.name()
@@ -205,155 +202,32 @@ class AttributeTablePane(QWidget):
             self.btn_move.setToolTip("Llevar la tabla al panel de tablas de abajo")
         else:
             self.btn_move.setText("En pestaña")
-            self.btn_move.setIcon(_icon("/mActionOpenTable.svg"))
+            self.btn_move.setIcon(table_icon())
             self.btn_move.setToolTip("Abrir la tabla como pestaña independiente (junto a mapas y Layouts)")
-        # En el panel de abajo la pestaña ya tiene su X.
-        self.btn_close.setVisible(mode == TAB)
-
-    def owner_map(self):
-        return self.manager.owner_map(self.layer_id)
-
-    def in_active_map(self):
-        return self.manager.layer_in_active_map(self.layer_id)
+        self.btn_close.setVisible(mode == TAB)     # abajo, la pestaña ya tiene su X
+        self.refresh()
 
     def refresh(self, *_):
         if self._closed:
             return
-        active = self.in_active_map()
-        try:
-            editing = self.layer.isEditable()
-        except RuntimeError:
+        if QgsProject.instance().mapLayer(self.layer_id) is not None:
+            self.banner_label.setText("")
+            self.banner_btn.hide()
             return
-        self.a_edit.blockSignals(True)
-        self.a_edit.setChecked(editing)
-        self.a_edit.blockSignals(False)
-        self.a_edit.setEnabled(active or editing)
-        self.a_save.setEnabled(editing)
-        self.a_delete.setEnabled(editing)
-        if active:
-            self.banner.hide()
-        else:
-            m = self.owner_map()
-            name = m["name"] if m else "otro mapa"
-            self.banner_label.setText("Esta capa es de «%s», que no está activo: la tabla se puede "
-                                      "consultar; para editar o hacer zoom, activa su mapa." % name)
-            self.banner_btn.setText("Activar «%s»" % name)
-            self.banner_btn.setVisible(m is not None)
-            self.banner.show()
-        self._update_status()
-
-    def _update_status(self, *_):
-        if self._closed:
-            return
-        try:
-            total = self.layer.featureCount()
-            sel = self.layer.selectedFeatureCount()
-        except RuntimeError:
-            return
-        try:
-            shown = self.dual.filteredFeatureCount()
-        except Exception:
-            shown = total
-        txt = "%d entidades, %d seleccionadas" % (total, sel)
-        if shown != total:
-            txt += ", %d mostradas" % shown
-        self.status.setText(txt)
-
-    def _on_name_changed(self, *_):
-        self.manager.title_changed(self)
-
-    def _on_layer_deleted(self, *_):
-        # La capa se esta destruyendo: la vista se elimina YA, antes de que quede sin capa.
-        self.manager.close(self.layer_id, layer_gone=True)
-
-    # ---------------------------------------------------------- acciones
-    def _toggle_edit(self, checked):
-        if checked:
-            if not self.in_active_map():
-                self.refresh()
-                return
-            self.layer.startEditing()
-        else:
-            # Igual que al cambiar de mapa: guardar, descartar o cancelar.
-            if not self.plugin._release_edits([self.layer]):
-                self.refresh()
-                return
-        self.refresh()
-
-    def _save_edits(self, *_):
-        if not self.layer.isEditable():
-            return
-        if not self.layer.commitChanges(False):
-            self.plugin._warn("No se pudieron guardar los cambios de «%s»: %s"
-                              % (self.layer.name(), "; ".join(self.layer.commitErrors())[:200]))
-        if not self.layer.isEditable():
-            self.layer.startEditing()
-        self.layer.triggerRepaint()
-        self.refresh()
-
-    def _delete_selected(self, *_):
-        if self.layer.isEditable() and self.layer.selectedFeatureCount():
-            self.layer.deleteSelectedFeatures()
-            self.layer.triggerRepaint()
-        self._update_status()
+        m = self.manager.owner_map(self.layer_id)
+        name = m["name"] if m else "otro mapa"
+        self.banner_label.setText("⚠ Esta capa es de «%s», que no está activo: puedes consultarla; "
+                                  "para editar o hacer zoom, activa su mapa." % name)
+        self.banner_btn.setText("Activar «%s»" % name)
+        self.banner_btn.setVisible(m is not None)
 
     def _activate_owner(self, *_):
-        m = self.owner_map()
+        m = self.manager.owner_map(self.layer_id)
         if m is not None:
             self.plugin.activate(m["id"])
         self.manager.refresh_all()
 
-    def _go_to_selection(self, zoom=True):
-        if not self.layer.selectedFeatureCount():
-            self.plugin._warn("No hay entidades seleccionadas en «%s»." % self.layer.name())
-            return
-        if not self.in_active_map():
-            m = self.owner_map()
-            if m is None or not self.plugin.activate(m["id"]):
-                return
-            self.manager.refresh_all()
-        canvas = self.plugin.canvas
-        if zoom:
-            canvas.zoomToSelected(self.layer)
-        else:
-            canvas.panToSelected(self.layer)
-        canvas.refresh()
-
-    def _apply_filter_mode(self, *_):
-        key = self.FILTERS[max(self.filter_combo.currentIndex(), 0)][0]
-        try:
-            self.dual.setFilterMode(_filter_mode(key))
-        except Exception:
-            pass
-        self._update_status()
-
-    def _apply_expression(self):
-        text = self.search.text().strip()
-        if not text:
-            self._apply_filter_mode()
-            return
-        exp = QgsExpression(text)
-        if exp.hasParserError():
-            self.plugin._warn("Expresión no válida: %s" % exp.parserErrorString())
-            return
-        context = QgsExpressionContext()
-        context.appendScopes(QgsExpressionContextUtils.globalProjectLayerScopes(self.layer))
-        try:
-            self.dual.filterFeatures(exp, context)
-        except Exception:
-            ids = [f.id() for f in self.layer.getFeatures(QgsFeatureRequest(exp))]
-            self.dual.setFilteredFeatures(ids)
-        self._update_status()
-
-    def _toggle_form(self, checked):
-        self.dual.setView(_view_mode("AttributeEditor" if checked else "AttributeTable"))
-
-    def _request_move(self, *_):
-        self.moveRequested.emit(DOCK if self.mode == TAB else TAB)
-
-    # ----------------------------------------------------------- cierre
-    def shutdown(self):
-        """Suelta la capa y destruye la vista de inmediato (no debe sobrevivir a la capa)."""
+    def shutdown(self, release=False):
         if self._closed:
             return
         self._closed = True
@@ -363,11 +237,15 @@ class AttributeTablePane(QWidget):
             except Exception:
                 pass
         self._layer_slots = []
-        try:
-            sip.delete(self.dual)
-        except Exception:
-            pass
-        self.dual = None
+        if release:
+            self.release()
+        elif _alive(self.native):
+            try:
+                self.native.destroyed.disconnect(self._on_native_destroyed)
+            except Exception:
+                pass
+            self.native.close()     # QGIS borra la tabla (y su ventana) como si la cerrara el usuario
+        self.native = None
         self.layer = None
 
 
@@ -390,41 +268,45 @@ class AttributeTablesDock(QDockWidget):
 
     def _pane(self, idx):
         w = self.tabs.widget(idx)
-        return w if isinstance(w, AttributeTablePane) else None
+        return w if isinstance(w, TablePane) else None
 
     def _close_index(self, idx):
         pane = self._pane(idx)
         if pane is not None:
-            self.manager.close(pane.layer_id)
+            self.manager.close(pane.uid)
 
     def _context(self, pos):
-        idx = self.tabs.tabBar().tabAt(pos)
-        pane = self._pane(idx)
+        pane = self._pane(self.tabs.tabBar().tabAt(pos))
         if pane is None:
             return
         menu = QMenu(self)
         a_tab = menu.addAction(table_icon(), "Abrir como pestaña independiente")
+        a_win = menu.addAction("Abrir en ventana normal de QGIS")
         menu.addSeparator()
         a_close = menu.addAction("Cerrar tabla")
         a_all = menu.addAction("Cerrar todas las tablas de abajo")
         run = getattr(menu, "exec", None) or menu.exec_
         chosen = run(self.tabs.tabBar().mapToGlobal(pos))
         if chosen is a_tab:
-            self.manager.set_mode(pane.layer_id, TAB)
+            self.manager.set_mode(pane.uid, TAB)
+        elif chosen is a_win:
+            self.manager.set_mode(pane.uid, WINDOW)
         elif chosen is a_close:
-            self.manager.close(pane.layer_id)
+            self.manager.close(pane.uid)
         elif chosen is a_all:
-            for lid in [p.layer_id for p in self.panes()]:
-                self.manager.close(lid)
+            for uid in [p.uid for p in self.panes()]:
+                self.manager.close(uid)
 
     def panes(self):
-        return [self._pane(i) for i in range(self.tabs.count()) if self._pane(i) is not None]
+        return [p for p in (self._pane(i) for i in range(self.tabs.count())) if p is not None]
 
-    def add(self, pane):
+    def add(self, pane, show=True):
         i = self.tabs.addTab(pane, table_icon(), pane.title())
-        self.tabs.setCurrentIndex(i)
-        self.show()
-        self.raise_()
+        pane.show()
+        if show:
+            self.tabs.setCurrentIndex(i)
+            self.show()
+            self.raise_()
 
     def take(self, pane):
         i = self.tabs.indexOf(pane)
@@ -463,7 +345,7 @@ class TablePage(QWidget):
         self.header.setFixedHeight(strip_height)
         lay.addWidget(self.header)
         lay.addWidget(pane, 1)
-        pane.show()     # al salir del panel de abajo la tabla quedaba oculta
+        pane.show()
 
     def fit_strip(self):
         self.layout().activate()
@@ -472,18 +354,79 @@ class TablePage(QWidget):
                 child.setGeometry(0, 0, self.header.width(), self.header.height())
 
 
+class _OpenWatcher(QObject):
+    """Detecta las tablas que QGIS abre por su cuenta (F6, menú de la capa, otros complementos).
+    Su ventana no tiene padre, así que se revisa justo después de las acciones «Abrir tabla de
+    atributos» de QGIS, cuando la ventana principal pierde el foco (se abrió una ventana) y
+    cuando nace un panel hijo de la principal (tablas acopladas por QGIS)."""
+
+    ACTIONS = ("mActionOpenTable", "mActionOpenTableSelected", "mActionOpenTableVisible",
+               "mActionOpenTableEdited")
+
+    def __init__(self, manager, iface):
+        win = iface.mainWindow()
+        super().__init__(win)
+        self.manager = manager
+        self.win = win
+        win.installEventFilter(self)
+        self._actions = []
+        found = []
+        try:
+            found.append(iface.actionOpenTable())
+        except Exception:
+            pass
+        try:
+            from qgis.PyQt.QtGui import QAction
+        except ImportError:
+            from qgis.PyQt.QtWidgets import QAction
+        found.extend(a for a in win.findChildren(QAction) if a.objectName() in self.ACTIONS)
+        for action in found:
+            if action is not None and action not in self._actions:
+                action.triggered.connect(self.soon)
+                self._actions.append(action)
+
+    def soon(self, *_):
+        QTimer.singleShot(0, self.manager.scan)
+        QTimer.singleShot(150, self.manager.scan)
+
+    def eventFilter(self, obj, event):
+        if obj is self.win:
+            kind = event.type()
+            if kind == qenum(QEvent, "Type", "ChildAdded"):
+                if isinstance(event.child(), QDockWidget):
+                    self.soon()
+            elif kind == qenum(QEvent, "Type", "WindowDeactivate"):
+                self.soon()
+        return False
+
+    def stop(self):
+        for action in self._actions:
+            try:
+                action.triggered.disconnect(self.soon)
+            except Exception:
+                pass
+        self._actions = []
+        try:
+            self.win.removeEventFilter(self)
+        except RuntimeError:
+            pass
+
+
 class TableManager:
-    """Abre, mueve y cierra las tablas. Una tabla por capa."""
+    """Recibe las tablas de atributos de QGIS y las pone abajo, en pestaña o en ventana."""
 
     def __init__(self, plugin):
         self.plugin = plugin
-        self.panes = {}     # id de capa -> AttributeTablePane
-        self.pages = {}     # id de capa -> TablePage (solo en modo pestaña)
-        self.dock = AttributeTablesDock(self, plugin.iface.mainWindow())
+        self.panes = {}     # uid -> TablePane (abajo o en pestaña)
+        self.pages = {}     # uid -> TablePage (solo en pestaña)
+        self._ids = itertools.count(1)
+        win = plugin.iface.mainWindow()
+        self.dock = AttributeTablesDock(self, win)
         plugin.iface.addDockWidget(qenum(Qt, "DockWidgetArea", "BottomDockWidgetArea"), self.dock)
         self.dock.hide()
+        self.watcher = _OpenWatcher(self, plugin.iface)
 
-    # ------------------------------------------------------- consultas
+    # ------------------------------------------------------------- consultas
     def owner_map(self, lid):
         p = self.plugin
         if any(l.id() == lid for l in p._active_layers()):
@@ -493,106 +436,184 @@ class TableManager:
                 return p._get(mid)
         return None
 
-    def layer_in_active_map(self, lid):
-        from qgis.core import QgsProject
-        return QgsProject.instance().mapLayer(lid) is not None
-
     def tab_ids(self):
-        return [lid for lid, pane in self.panes.items() if pane.mode == TAB]
+        return [uid for uid, pane in self.panes.items() if pane.mode == TAB]
+
+    def pane_for_layer(self, lid):
+        return next((p for p in self.panes.values() if p.layer_id == lid), None)
 
     def state(self):
-        return [{"id": lid, "mode": pane.mode} for lid, pane in self.panes.items()]
+        return [{"id": pane.layer_id, "mode": pane.mode} for pane in self.panes.values()]
 
-    # --------------------------------------------------------- acciones
-    def open(self, layer, mode=DOCK, show=True):
-        from qgis.core import QgsVectorLayer
+    # ----------------------------------------------------------------- abrir
+    def open(self, layer, mode=None, show=True):
+        """Abre (o muestra, si ya está) la tabla de QGIS de 'layer'."""
         if not isinstance(layer, QgsVectorLayer):
             self.plugin._warn("Solo las capas vectoriales tienen tabla de atributos.")
             return None
-        pane = self.panes.get(layer.id())
-        if pane is None:
-            pane = AttributeTablePane(self, layer)
-            pane.moveRequested.connect(lambda m, lid=layer.id(): self.set_mode(lid, m))
-            pane.closeRequested.connect(lambda lid=layer.id(): self.close(lid))
-            self.panes[layer.id()] = pane
-            pane.mode = None
-        if pane.mode != mode:
-            self.set_mode(layer.id(), mode, show=show)
-        elif show:
-            self.show(layer.id())
+        mode = mode if mode in MODES else default_mode()
+        pane = self.pane_for_layer(layer.id())
+        if pane is not None:
+            self.set_mode(pane.uid, mode, show=show)
+            return pane if mode != WINDOW else None
+        native = self.plugin.iface.showAttributeTable(layer)
+        if native is None:
+            return None
+        return self.adopt(native, layer, mode, show=show)
+
+    def scan(self):
+        """Busca tablas de QGIS recién abiertas (ventanas sueltas o paneles de la principal)."""
+        from qgis.PyQt.QtWidgets import QApplication
+        if self.dock is None:
+            return
+        boxes = [w for w in QApplication.topLevelWidgets()
+                 if isinstance(w, QDialog) and w.isVisible()]
+        boxes.extend(d for d in self.plugin.iface.mainWindow().findChildren(QDockWidget)
+                     if d.isVisible() and d is not self.dock)
+        for box in boxes:
+            self.check_container(box)
+
+    def check_container(self, container):
+        """Ventana nueva hija de la principal: si trae una tabla de QGIS, se recibe."""
+        if not _alive(container):
+            return
+        try:
+            natives = [w for w in container.findChildren(QWidget) if _is_native(w)]
+        except RuntimeError:
+            return
+        for native in natives:
+            uid = native.property("mm_pane")
+            if uid and uid in self.panes:
+                # el boton «acoplar» de la propia tabla la saco del envoltorio: vuelve a su sitio
+                if native.parentWidget() is not self.panes[uid]:
+                    self.panes[uid].take_native(native)
+                continue
+            if uid or native.property("mm_free"):
+                continue
+            mode = default_mode()
+            if mode == WINDOW:
+                native.setProperty("mm_free", True)
+                continue
+            layer = self._guess_layer(container)
+            if layer is None:
+                native.setProperty("mm_free", True)
+                continue
+            self.adopt(native, layer, mode)
+
+    def _guess_layer(self, container):
+        """Capa de una tabla abierta por QGIS: la activa (F6 y el menú de la capa abren esa) o,
+        si no coincide, la que da nombre a la ventana."""
+        title = ""
+        try:
+            title = (container.windowTitle() or "").strip()
+        except RuntimeError:
+            pass
+        name = title.split(" — ")[0].strip()
+        active = self.plugin.iface.activeLayer()
+        if isinstance(active, QgsVectorLayer) and (not name or active.name() == name):
+            return active
+        for lyr in QgsProject.instance().mapLayers().values():
+            if isinstance(lyr, QgsVectorLayer) and lyr.name() == name:
+                return lyr
+        return active if isinstance(active, QgsVectorLayer) else None
+
+    def adopt(self, native, layer, mode, show=True):
+        if mode == WINDOW:
+            native.setProperty("mm_free", True)
+            return None
+        # Id estable (el de la capa) para que la pestaña conserve su lugar al guardar y abrir.
+        uid = layer.id()
+        while uid in self.panes:
+            uid = "%s#%d" % (layer.id(), next(self._ids))
+        pane = TablePane(self, uid, native, layer)
+        pane.moveRequested.connect(lambda m, u=uid: self.set_mode(u, m))
+        self.panes[uid] = pane
+        self._place(pane, mode, show)
         return pane
 
-    def show(self, lid):
-        pane = self.panes.get(lid)
+    # ---------------------------------------------------------------- mover
+    def show(self, uid):
+        pane = self.panes.get(uid)
         if pane is None:
             return
         if pane.mode == TAB:
-            self.plugin.show_table_tab(lid)
+            self.plugin.show_table_tab(uid)
         else:
             self.dock.tabs.setCurrentWidget(pane)
             self.dock.show()
             self.dock.raise_()
 
-    def set_mode(self, lid, mode, show=True):
-        pane = self.panes.get(lid)
-        if pane is None:
-            return
-        old = pane.mode
-        if old == mode:
-            if show:
-                self.show(lid)
-            return
-        if old == TAB:
-            self._remove_page(lid)
-        elif old == DOCK:
-            self.dock.take(pane)
+    def _place(self, pane, mode, show=True):
         pane.set_mode(mode)
         if mode == TAB:
             page = TablePage(pane, self.plugin.strip_height())
-            self.pages[lid] = page
-            self.plugin.add_table_page(lid, page, show=show)
+            self.pages[pane.uid] = page
+            self.plugin.add_table_page(pane.uid, page, show=show)
         else:
-            self.dock.add(pane)
-            pane.show()
-            if old == TAB:
-                self.plugin.table_tab_removed(lid)
-        pane.refresh()
+            self.dock.add(pane, show=show)
+        self.plugin._persist_soon()
 
-    def _remove_page(self, lid):
-        page = self.pages.pop(lid, None)
-        if page is None:
+    def _unplace(self, pane):
+        if pane.mode == TAB:
+            page = self.pages.pop(pane.uid, None)
+            if page is not None:
+                self.plugin.remove_table_page(pane.uid, page)
+                pane.setParent(None)
+                page.deleteLater()
+            self.plugin.table_tab_removed(pane.uid)
+        elif pane.mode == DOCK:
+            self.dock.take(pane)
+
+    def set_mode(self, uid, mode, show=True):
+        pane = self.panes.get(uid)
+        if pane is None or mode not in MODES:
             return
-        self.plugin.remove_table_page(lid, page)
-        pane = self.panes.get(lid)
-        if pane is not None and pane.parent() is page:
+        if pane.mode == mode:
+            if show:
+                self.show(uid)
+            return
+        self._unplace(pane)
+        if mode == WINDOW:
+            self.panes.pop(uid, None)
+            pane.shutdown(release=True)
             pane.setParent(None)
-        page.deleteLater()
+            pane.deleteLater()
+            self.plugin._persist_soon()
+            return
+        self._place(pane, mode, show)
 
-    def close(self, lid, layer_gone=False):
-        pane = self.panes.pop(lid, None)
+    # ---------------------------------------------------------------- cerrar
+    def close(self, uid):
+        """Cierra la tabla (como la X de QGIS)."""
+        pane = self.panes.pop(uid, None)
         if pane is None:
             return
-        was_tab = pane.mode == TAB
-        if was_tab:
-            self._remove_page(lid)
-        else:
-            self.dock.take(pane)
+        self._unplace(pane)
         pane.shutdown()
         pane.setParent(None)
         pane.deleteLater()
-        if was_tab:
-            self.plugin.table_tab_removed(lid)
-        else:
-            self.plugin._persist_soon()
+        self.plugin._persist_soon()
+
+    def forget(self, uid):
+        """QGIS ya borró la tabla (capa eliminada, etc.): solo se quita su lugar."""
+        pane = self.panes.pop(uid, None)
+        if pane is None:
+            return
+        pane.native = None
+        self._unplace(pane)
+        pane.shutdown()
+        pane.setParent(None)
+        pane.deleteLater()
+        self.plugin._persist_soon()
 
     def close_layers(self, ids):
-        for lid in list(ids):
-            if lid in self.panes:
-                self.close(lid)
+        ids = set(ids)
+        for uid in [u for u, p in self.panes.items() if p.layer_id in ids]:
+            self.close(uid)
 
     def close_all(self):
-        for lid in list(self.panes):
-            self.close(lid)
+        for uid in list(self.panes):
+            self.close(uid)
 
     def title_changed(self, pane):
         if pane.mode == TAB:
@@ -606,14 +627,21 @@ class TableManager:
 
     def restore(self, entries):
         for e in entries or []:
-            if not isinstance(e, dict):
+            if not isinstance(e, dict) or e.get("mode") not in (DOCK, TAB):
                 continue
             lyr = self.plugin._layer(e.get("id"))
-            if lyr is not None:
-                self.open(lyr, TAB if e.get("mode") == TAB else DOCK, show=False)
+            if isinstance(lyr, QgsVectorLayer) and self.pane_for_layer(lyr.id()) is None:
+                self.open(lyr, e["mode"], show=False)
 
     def shutdown(self):
-        self.close_all()
+        """Al descargar el complemento las tablas abiertas vuelven a su ventana normal de QGIS."""
+        self.watcher.stop()
+        for uid in list(self.panes):
+            pane = self.panes.pop(uid)
+            self._unplace(pane)
+            pane.shutdown(release=True)
+            pane.setParent(None)
+            pane.deleteLater()
         try:
             self.plugin.iface.removeDockWidget(self.dock)
             self.dock.deleteLater()

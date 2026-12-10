@@ -1,12 +1,13 @@
 import os, traceback, time
-from qgis.PyQt.QtCore import QTimer, QPoint
-from qgis.PyQt.QtWidgets import QApplication, QMessageBox
-from qgis.core import QgsProject, QgsVectorLayer, QgsApplication, QgsFeature, QgsGeometry, QgsPointXY
+from qgis.PyQt.QtCore import QTimer, QPoint, QEvent, Qt
+from qgis.PyQt.QtWidgets import QApplication, QMessageBox, QAction
+from qgis.core import QgsProject, QgsVectorLayer, QgsApplication, QgsFeature, QgsGeometry, QgsPointXY, QgsSettings
 import qgis.utils
 out = open(os.environ["MM_OUT"], "w")
 def log(m): out.write(m + "\n"); out.flush()
 def pump(n=10):
-    for _ in range(n): QApplication.processEvents(); time.sleep(0.03)
+    for _ in range(n):
+        QApplication.processEvents(); QApplication.sendPostedEvents(None, QEvent.DeferredDelete); time.sleep(0.03)
 def ck(name, cond, extra=""): log(("OK   " if cond else "FAIL ") + name + ("  -> %s" % (extra,) if extra != "" else ""))
 def _msg(message, tag, level):
     if "Traceback" in message or tag.startswith("Python"): log("PYTHON: " + message[-900:])
@@ -20,102 +21,105 @@ def layer(name, n=3):
     l.dataProvider().addFeatures(fs); l.updateExtents()
     return l
 def keys(p, bar=None): return [p._tab_key(i, bar) for i in range((bar or p.tabbar).count())]
+def natives():
+    return [w for w in QApplication.allWidgets() if w.metaObject().className() == "QgsAttributeTableDialog"]
+def visible_windows():
+    return [w for w in natives() if w.window().isVisible() and w.window() is not qgis.utils.iface.mainWindow()]
 def run():
     try:
         iface = qgis.utils.iface; win = iface.mainWindow()
         win.showMaximized(); pump(20)
+        QgsSettings().remove("multimap_layout/table_mode")
         qgis.utils.loadPlugin("multimap_layout"); qgis.utils.startPlugin("multimap_layout")
         p = qgis.utils.plugins["multimap_layout"]
-        shot = os.environ.get("MM_SHOT")
         a = layer("a"); QgsProject.instance().addMapLayer(a); pump(20)
         b = layer("b", 5); QgsProject.instance().addMapLayer(b); pump(10)
         iface.setActiveLayer(a)
         mpos = p.tabbar.mapTo(win, QPoint(0, 0))
         pane = p.open_table(None); pump(20)
-        ck("tabla abajo: panel visible", p.tables.dock.isVisible() and p.tables.dock.panes() == [pane])
-        ck("panel abajo", win.dockWidgetArea(p.tables.dock) == __import__("qgis.PyQt.QtCore", fromlist=["Qt"]).Qt.BottomDockWidgetArea)
-        ck("conteo", pane.status.text().startswith("3 entidades"), pane.status.text())
-        ck("tabla tiene filas", pane.dual.tableView().model().rowCount() == 3, pane.dual.tableView().model().rowCount())
-        p.open_table(b); pump(10)
-        ck("dos tablas abajo", len(p.tables.dock.panes()) == 2)
-        if shot: win.grab().save(shot + "_abajo.png")
+        ck("tabla de QGIS abajo", pane is not None and p.tables.dock.isVisible() and p.tables.dock.panes() == [pane])
+        ck("es la tabla original de QGIS", pane.native.metaObject().className() == "QgsAttributeTableDialog")
+        ck("trae la calculadora de campos", any(x.objectName() == "mActionOpenFieldCalculator" for x in pane.native.findChildren(QAction)))
+        ck("su ventana propia queda oculta", not visible_windows(), visible_windows())
+        ck("panel abajo", win.dockWidgetArea(p.tables.dock) == Qt.BottomDockWidgetArea)
+        # forma normal de QGIS: F6 / Abrir tabla de atributos
+        iface.setActiveLayer(b)
+        iface.actionOpenTable().trigger(); pump(20)
+        ck("F6 (Abrir tabla de QGIS) llega al panel de abajo", len(p.tables.dock.panes()) == 2 and not visible_windows(), (len(p.tables.dock.panes()), visible_windows()))
+        pb = p.tables.pane_for_layer(b.id())
+        ck("reconoce la capa de la tabla abierta con F6", pb is not None)
         # a pestaña
-        p.tables.set_mode(a.id(), "tab"); pump(20)
-        ck("pestaña de tabla en la barra", "table:" + a.id() in keys(p), keys(p))
-        ck("vista central es la tabla", p.view_stack.currentWidget() is p.tables.pages[a.id()])
+        p.tables.set_mode(pane.uid, "tab"); pump(20)
+        ck("pestaña de tabla en la barra", "table:" + pane.uid in keys(p), keys(p))
+        ck("vista central es la tabla", p.view_stack.currentWidget() is p.tables.pages[pane.uid])
         tpos = p.tabbar.mapTo(win, QPoint(0, 0))
         ck("barra de pestañas en el mismo lugar", abs(tpos.x() - mpos.x()) <= 2 and abs(tpos.y() - mpos.y()) <= 2, (mpos, tpos))
-        ck("pestaña activa = tabla", p._tab_key(p.tabbar.currentIndex()) == "table:" + a.id())
-        ck("queda una abajo", len(p.tables.dock.panes()) == 1)
-        if shot: win.grab().save(shot + "_pestana.png")
-        p.tabbar.setCurrentIndex(keys(p).index("table:" + a.id())); pump(10)
-        # volver al mapa con clic en la pestaña
+        ck("la tabla sigue dentro", pane.native.isVisible() and pane.native.parentWidget() is pane)
         p.tabbar.setCurrentIndex(keys(p).index("map:" + p.active_id)); pump(20)
         ck("clic en mapa vuelve al lienzo", p.view_stack.currentWidget() is p._map_page and p.strip.parent() is p.placer.host)
-        ck("barra vuelve a su lugar", p.tabbar.mapTo(win, QPoint(0, 0)) == mpos, p.tabbar.mapTo(win, QPoint(0, 0)))
-        p.tabbar.setCurrentIndex(keys(p).index("table:" + a.id())); pump(20)
-        ck("clic en pestaña de tabla la muestra", p.view_stack.currentWidget() is p.tables.pages[a.id()])
-        # filtro con expresión
-        pane.search.setText('"id" > 1'); pane._apply_expression(); pump(10)
-        ck("filtro por expresión", pane.dual.filteredFeatureCount() == 2, pane.status.text())
-        pane.search.setText(""); pump(5)
-        ck("filtro se limpia", pane.dual.filteredFeatureCount() == 3)
-        # edición
-        pane.a_edit.trigger(); pump(5)
-        ck("edición activa", a.isEditable() and pane.a_save.isEnabled())
-        a.changeAttributeValue(1, 1, "cambiado"); pane._save_edits(); pump(5)
-        ck("guardar cambios", not a.isModified() and a.getFeature(1)["nom"] == "cambiado")
-        pane.a_edit.trigger(); pump(5)
-        ck("termina edición", not a.isEditable())
-        # selección y zoom
-        a.selectByIds([1, 2]); pump(5)
-        ck("conteo de selección", "2 seleccionadas" in pane.status.text(), pane.status.text())
-        pane.filter_combo.setCurrentIndex(1); pump(10)
-        ck("solo seleccionadas", pane.dual.filteredFeatureCount() == 2)
-        pane.filter_combo.setCurrentIndex(0)
-        # otro mapa: la tabla sigue, con aviso
+        p.tabbar.setCurrentIndex(keys(p).index("table:" + pane.uid)); pump(20)
+        ck("clic en pestaña de tabla la muestra", p.view_stack.currentWidget() is p.tables.pages[pane.uid])
+        # edición con la herramienta de QGIS
+        act = next(x for x in pane.native.findChildren(QAction) if x.objectName() == "mActionToggleEditing")
+        act.trigger(); pump(5)
+        ck("editar desde la tabla de QGIS", a.isEditable())
+        a.changeAttributeValue(1, 1, "cambiado"); a.commitChanges(); pump(5)
+        ck("cambios guardados", a.getFeature(1)["nom"] == "cambiado")
+        # otro mapa: aviso
         m1 = p.active_id
         p.add_map(); pump(20)
-        ck("pestaña de tabla sigue tras cambiar de mapa", "table:" + a.id() in keys(p), keys(p))
-        ck("aviso de mapa inactivo", pane.banner.isVisibleTo(pane) and not pane.a_edit.isEnabled(), pane.banner_label.text())
-        ck("la tabla sigue leyendo la capa oculta", pane.dual.tableView().model().rowCount() == 3)
-        p.tabbar.setCurrentIndex(keys(p).index("table:" + a.id())); pump(20)
-        pane._go_to_selection(zoom=True); pump(20)
-        ck("zoom activa el mapa de la capa", p.active_id == m1 and not pane.banner.isVisibleTo(pane))
-        ck("Layout: la barra del Layout también tiene la tabla", True)
+        ck("tabla sigue tras cambiar de mapa", "table:" + pane.uid in keys(p) and pane.native is not None)
+        ck("aviso de mapa inactivo", pane.banner_btn.isVisibleTo(pane), pane.banner_label.text())
+        pane.banner_btn.click(); pump(20)
+        ck("Activar vuelve al mapa de la capa", p.active_id == m1 and not pane.banner_btn.isVisibleTo(pane))
+        # ventana normal
+        p.tables.set_mode(pb.uid, "window"); pump(20)
+        ck("ventana normal de QGIS", pb.uid not in p.tables.panes and len(visible_windows()) == 1, visible_windows())
+        ck("no se vuelve a recoger", len(p.tables.panes) == 1)
+        visible_windows()[0].window().close(); pump(20)
+        # preferencia: abrir siempre en ventana
+        from multimap_layout.attribute_table import set_default_mode
+        set_default_mode("window"); iface.setActiveLayer(b); iface.actionOpenTable().trigger(); pump(20)
+        ck("preferencia «ventana normal» respeta a QGIS", len(visible_windows()) == 1 and len(p.tables.panes) == 1)
+        visible_windows()[0].window().close(); pump(20)
+        set_default_mode("dock")
+        # Layout
         p.new_layout(); pump(30)
-        ck("pestaña de tabla en la barra del Layout", "table:" + a.id() in keys(p, p.layout_tabbar), keys(p, p.layout_tabbar))
-        p.layout_tabbar.setCurrentIndex(keys(p, p.layout_tabbar).index("table:" + a.id())); pump(30)
-        ck("desde el Layout se abre la tabla", p.view_stack.currentWidget() is p.tables.pages[a.id()] and win.menuBar().isVisible())
+        ck("pestaña de tabla en la barra del Layout", "table:" + pane.uid in keys(p, p.layout_tabbar))
+        p.layout_tabbar.setCurrentIndex(keys(p, p.layout_tabbar).index("table:" + pane.uid)); pump(30)
+        ck("desde el Layout se abre la tabla", p.view_stack.currentWidget() is p.tables.pages[pane.uid] and win.menuBar().isVisible())
+        p.open_table(b, "dock"); pump(10)
         # guardar y abrir
         path = os.path.join(os.environ["MM_WORK"], "tablas.qgz")
         QgsProject.instance().write(path); pump(10)
         iface.newProject(False); pump(30)
-        ck("cerrar proyecto cierra las tablas", not p.tables.panes and not p.tables.dock.isVisible())
+        ck("cerrar proyecto cierra las tablas", not p.tables.panes and not natives(), (p.tables.panes, natives()))
         iface.addProject(path); pump(60)
         ck("al abrir vuelven las tablas", sorted(e["mode"] for e in p.tables.state()) == ["dock", "tab"], p.tables.state())
-        a2 = next(l for l in QgsProject.instance().mapLayers().values() if l.name() == "a")
-        ck("pestaña de tabla restaurada en su lugar", keys(p).index("table:" + a2.id()) == 1, keys(p))
+        tab_uid = p.tables.tab_ids()[0]
+        ck("pestaña de tabla restaurada en su lugar", keys(p).index("table:" + tab_uid) == 1, keys(p))
+        ck("ninguna ventana suelta", not visible_windows())
         # quitar capa con tabla abierta
-        b2 = next(l for l in list(QgsProject.instance().mapLayers().values()) + list(p._hidden.values()) if l.name() == "b")
-        if b2.id() in QgsProject.instance().mapLayers():
-            QgsProject.instance().removeMapLayer(b2.id()); pump(20)
-            ck("quitar la capa cierra su tabla", b2.id() not in p.tables.panes if False else len(p.tables.dock.panes()) == 0)
+        b2 = p.tables.panes[next(u for u, x in p.tables.panes.items() if x.mode == "dock")].layer
+        QgsProject.instance().removeMapLayer(b2.id()); pump(20)
+        ck("quitar la capa cierra su tabla", len(p.tables.dock.panes()) == 0 and not p.tables.dock.isVisible())
         # borrar un mapa con la tabla de una capa oculta
         p.add_map(); pump(10)
         c = layer("c"); QgsProject.instance().addMapLayer(c); pump(10)
-        cid = c.id(); p.open_table(c, "tab"); pump(10)
+        cp = p.open_table(c, "tab"); pump(10)
         mid = p.active_id
         p.activate(next(m["id"] for m in p.maps if m["id"] != mid)); pump(10)
         QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
         p.delete_map(mid); pump(20)
-        ck("borrar mapa cierra la tabla de su capa", cid not in p.tables.panes and "table:" + cid not in keys(p), keys(p))
-        # llevar abajo desde la pestaña
-        p.tables.set_mode(a2.id(), "dock"); pump(10)
-        ck("llevar abajo", p.tables.panes[a2.id()].mode == "dock" and "table:" + a2.id() not in keys(p) and p.view_stack.currentWidget() is p._map_page)
-        p.tables.set_mode(a2.id(), "tab"); pump(10)
+        ck("borrar mapa cierra la tabla de su capa", cp.uid not in p.tables.panes and "table:" + cp.uid not in keys(p), keys(p))
+        # cerrar con la X de la pestaña
+        n0 = len(natives())
+        p._on_tab_close(keys(p).index("table:" + tab_uid)); pump(20)
+        ck("la X cierra la tabla de QGIS", tab_uid not in p.tables.panes and len(natives()) == n0 - 1 and p.view_stack.currentWidget() is p._map_page)
+        a3 = next(l for l in QgsProject.instance().mapLayers().values() if l.name() == "a")
+        p.open_table(a3, "tab"); pump(10)
         qgis.utils.unloadPlugin("multimap_layout"); pump(20)
-        ck("descargar con tablas abiertas", win.centralWidget() is not None and not any(d.objectName() == "MultiMapAttributeTables" for d in win.findChildren(__import__("qgis.PyQt.QtWidgets", fromlist=["QDockWidget"]).QDockWidget) if d.isVisible()))
+        ck("al descargar, la tabla vuelve a su ventana normal", len(visible_windows()) == 1 and win.centralWidget() is not None, visible_windows())
     except Exception:
         log("EXC " + traceback.format_exc())
     log("FIN"); os._exit(0)
