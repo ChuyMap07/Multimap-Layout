@@ -75,6 +75,8 @@ from .tabbar import (
     ProTabBar,
     StripPlacer,
     add_button_stylesheet,
+    icon_button_stylesheet,
+    strip_icon,
     strip_stylesheet,
     style_colors,
     tab_icon,
@@ -253,7 +255,7 @@ class MultiMapPlugin:
         lay.addWidget(self.btn_add)
         lay.addStretch(1)
         # Navegacion enlazada entre el lienzo principal y las vistas acopladas / en ventana.
-        self.btn_link = self._text_button("Enlazar", "Navegación enlazada entre vistas", h, colors)
+        self.btn_link = self._icon_button("link", "Enlazar vistas", h, colors)
         self.btn_link.setCheckable(True)
         link_menu = QMenu(self.btn_link)
         self._link_actions = {}
@@ -268,20 +270,20 @@ class MultiMapPlugin:
         lay.addWidget(self.btn_link)
         self._update_link_button()
         # Ver dos (o mas) mapas a la vez: el mapa elegido se acopla a la derecha del lienzo.
-        self.btn_side = self._text_button("Lado a lado", "Ver otro mapa al lado del lienzo principal", h, colors)
+        self.btn_side = self._icon_button("side", "Lado a lado: ver otro mapa junto al lienzo principal", h, colors)
         side_menu = QMenu(self.btn_side)
         side_menu.aboutToShow.connect(lambda m=side_menu: self._fill_side_menu(m))
         self.btn_side.setMenu(side_menu)
         self.btn_side.setPopupMode(qenum(QToolButton, "ToolButtonPopupMode", "InstantPopup"))
         lay.insertWidget(lay.indexOf(self.btn_link), self.btn_side)
         # Tabla de atributos de la capa activa: abajo (por defecto) o en una pestaña propia.
-        self.btn_table = self._text_button("Tabla", "Tabla de atributos (abajo o en pestaña)", h, colors)
+        self.btn_table = self._icon_button("table", "Tabla de atributos (abajo, en pestaña o en ventana)", h, colors)
         table_menu = QMenu(self.btn_table)
         table_menu.aboutToShow.connect(lambda m=table_menu: self._fill_table_menu(m))
         self.btn_table.setMenu(table_menu)
         self.btn_table.setPopupMode(qenum(QToolButton, "ToolButtonPopupMode", "InstantPopup"))
         lay.insertWidget(lay.indexOf(self.btn_side), self.btn_table)
-        self.btn_catalog = self._text_button("Catálogo", "Mostrar u ocultar el panel Catálogo", h, colors)
+        self.btn_catalog = self._icon_button("catalog", "Catálogo: mostrar u ocultar el panel de mapas y Layouts", h, colors)
         self.btn_catalog.setCheckable(True)
         self.btn_catalog.clicked.connect(lambda *_: self.toggle_catalog())
         lay.addWidget(self.btn_catalog)
@@ -1293,6 +1295,27 @@ class MultiMapPlugin:
         b.setStyleSheet(add_button_stylesheet(colors).replace("font-size: 11pt;", "padding: 0px 8px;"))
         return b
 
+    @staticmethod
+    def _icon_button(kind, tip, h, colors):
+        """Boton solo con icono (el nombre aparece al dejar el cursor encima)."""
+        b = QToolButton()
+        b.setProperty("mm_icon", kind)
+        b.setIcon(strip_icon(kind, colors["dim"]))
+        b.setIconSize(QSize(h - 6, h - 6))
+        b.setToolButtonStyle(qenum(Qt, "ToolButtonStyle", "ToolButtonIconOnly"))
+        b.setToolTip(tip)
+        b.setAutoRaise(True)
+        b.setFixedHeight(h)
+        b.setStyleSheet(icon_button_stylesheet(colors))
+        return b
+
+    def _restyle_icon_buttons(self, colors):
+        for name in ("btn_table", "btn_side", "btn_link", "btn_catalog", "layout_catalog"):
+            b = getattr(self, name, None)
+            if b is not None and self._qt_object_alive(b):
+                b.setIcon(strip_icon(b.property("mm_icon"), colors["dim"]))
+                b.setStyleSheet(icon_button_stylesheet(colors))
+
     def toggle_catalog(self):
         if self.catalog is None:
             return
@@ -1418,7 +1441,7 @@ class MultiMapPlugin:
         hrow.addWidget(self.layout_tabbar)
         hrow.addWidget(self.layout_add_map)
         hrow.addStretch(1)
-        self.layout_catalog = self._text_button("Catálogo", "Mostrar u ocultar el panel Catálogo", h, colors)
+        self.layout_catalog = self._icon_button("catalog", "Catálogo: mostrar u ocultar el panel de mapas y Layouts", h, colors)
         self.layout_catalog.setCheckable(True)
         self.layout_catalog.clicked.connect(lambda *_: self.toggle_catalog())
         hrow.addWidget(self.layout_catalog)
@@ -1825,14 +1848,14 @@ class MultiMapPlugin:
             self.tabbar.apply_colors(colors)
             self.strip.setStyleSheet(strip_stylesheet(colors))
             self.btn_add.setStyleSheet(add_button_stylesheet(colors))
-            self.btn_link.setStyleSheet(add_button_stylesheet(colors).replace("font-size: 11pt;", "padding: 0px 8px;"))
+            self._restyle_icon_buttons(colors)
             self.layout_tabbar.apply_colors(colors)
             self.layout_add_map.setStyleSheet(add_button_stylesheet(colors))
             self.layout_toolbar.setStyleSheet(
                 "QToolBar#MultiMapLayoutViewToolbar { border: none; padding: 0px; spacing: 0px; margin: 0px; }"
                 + strip_stylesheet(colors))
             tb_style = add_button_stylesheet(colors).replace("font-size: 11pt;", "padding: 0px 8px;")
-            for b in self._tpl_buttons + [self.layout_templates, self.layout_catalog, self.btn_side, self.btn_catalog]:
+            for b in self._tpl_buttons + [self.layout_templates]:
                 b.setStyleSheet(tb_style)
         except Exception as e:
             QgsMessageLog.logMessage("No se pudo igualar el color de la barra: %s" % e, "Multimap Layout")
@@ -2065,8 +2088,9 @@ class MultiMapPlugin:
         btn = getattr(self, "btn_link", None)
         if btn is None:
             return
-        texts = {"none": "Vistas sin enlazar", "center": "Vistas enlazadas: centro",
-                 "scale": "Vistas enlazadas: centro y escala"}
+        texts = {"none": "Enlazar vistas (ahora: sin enlazar)",
+                 "center": "Enlazar vistas (ahora: centro)",
+                 "scale": "Enlazar vistas (ahora: centro y escala)"}
         btn.setToolTip(texts[self.link_mode])
         btn.setChecked(self.link_mode != "none")
         for mode, act in getattr(self, "_link_actions", {}).items():

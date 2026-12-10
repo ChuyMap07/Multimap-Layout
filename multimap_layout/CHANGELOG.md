@@ -1,5 +1,10 @@
 # Cambios
 
+## 1.5.2
+- Los botones **Tabla**, **Lado a lado**, **Enlazar** y **Catálogo** de la barra de pestañas ahora son iconos (ocupan mucho
+  menos espacio). Al dejar el cursor encima aparece qué es cada uno; Enlazar indica además el modo actual. Los que abren un
+  menú llevan un pequeño triángulo, y Enlazar y Catálogo se ven marcados cuando están activos.
+
 ## 1.5.1
 - La tabla de atributos ahora es la **tabla original de QGIS** (calculadora de campos, formato condicional, filtros
   avanzados, formulario, copiar y pegar, etc.). Multimap solo decide dónde se ve: **abajo**, **en pestaña** o en su

@@ -1,4 +1,4 @@
-# Multimap Layout 1.5.1
+# Multimap Layout 1.5.2
 
 Pestañas de mapas independientes y de Layout en un mismo proyecto de QGIS, al estilo de ArcGIS Pro.
 Compatible con QGIS 3.22 en adelante, incluido QGIS 4 (Qt6). Pruebas automáticas en QGIS 3.34 (ver `tests/`).
@@ -20,8 +20,8 @@ proyecto, de modo que QGIS y los demás complementos solo ven las capas del mapa
 - Al elegir un Layout, el diseñador se integra en la ventana principal y las pestañas quedan **en el mismo lugar** que en la
   vista de mapas. El espacio a su izquierda lo ocupan las herramientas de plantillas (Guardar / Nueva / Aplicar). Elegir un mapa
   vuelve al lienzo principal.
-- Botones a la derecha de la barra: **Tabla** (tabla de atributos), **Lado a lado** (elige qué mapa ver junto al lienzo),
-  **Enlazar** (navegación enlazada) y **Catálogo** (muestra u oculta el panel). El Catálogo también está en la barra de Complementos y en el menú del complemento.
+- Iconos a la derecha de la barra (al dejar el cursor encima aparece su nombre): **Tabla** (tabla de atributos), **Lado a
+  lado** (elige qué mapa ver junto al lienzo), **Enlazar** (navegación enlazada) y **Catálogo** (muestra u oculta el panel). El Catálogo también está en la barra de Complementos y en el menú del complemento.
 - Clic derecho: renombrar y cerrar; en mapas también duplicar, abrir al lado y abrir en otra pantalla. Se pueden arrastrar
   pestañas fuera de la barra para abrir mapas en ventana propia o mover Layouts a otro monitor.
 - **Enlazar**: navegación enlazada entre el lienzo principal, las vistas lado a lado y las ventanas: *Sin enlazar*, *Enlazar

@@ -82,6 +82,53 @@ def add_button_stylesheet(c):
     ) % c
 
 
+def icon_button_stylesheet(c):
+    """Botones de icono de la barra: hover como "+", y fondo marcado cuando estan activos."""
+    return (
+        "QToolButton { background: transparent; border: none; border-radius: 2px;"
+        " padding: 1px 3px 1px 3px; }"
+        "QToolButton:hover { background: %(hover)s; }"
+        "QToolButton:pressed, QToolButton:checked { background: %(press)s; }"
+        "QToolButton::menu-indicator { image: none; width: 0px; }"
+    ) % c
+
+
+# Iconos lineales de 16x16 (se pintan con el color de texto de la barra: tema claro y oscuro).
+# Los que abren un menu llevan un pequeño triangulo abajo a la derecha.
+_TRI = '<path d="M12.2 13.2h3.3l-1.65 1.9z" fill="{c}"/>'
+_ICONS = {
+    # dos lienzos lado a lado
+    "side": '<rect x="1" y="2.5" width="6.2" height="9" rx=".8" fill="none" stroke="{c}" stroke-width="1.3"/>'
+            '<rect x="8.8" y="2.5" width="6.2" height="9" rx=".8" fill="none" stroke="{c}" stroke-width="1.3"/>'
+            '<path d="M2.6 9.3 4 7.6l1.4 1.2M10.4 9.3l1.4-1.7 1.4 1.2" fill="none" stroke="{c}" stroke-width=".9"/>' + _TRI,
+    # eslabones de cadena
+    "link": '<g fill="none" stroke="{c}" stroke-width="1.4" stroke-linecap="round">'
+            '<path d="M6.6 9.4 9.4 6.6"/>'
+            '<path d="M7.6 4.4 9 3a2.6 2.6 0 0 1 3.7 3.7l-1.4 1.4"/>'
+            '<path d="M8.4 11.6 7 13a2.6 2.6 0 0 1-3.7-3.7l1.4-1.4"/></g>' + _TRI,
+    # tabla
+    "table": '<rect x="1.5" y="2" width="13" height="10.5" rx=".8" fill="none" stroke="{c}" stroke-width="1.2"/>'
+             '<path d="M1.5 5.5h13M1.5 9h13M6 5.5v7" stroke="{c}" stroke-width="1"/>'
+             '<rect x="1.5" y="2" width="13" height="3.5" fill="{c}" opacity=".35"/>' + _TRI,
+    # catalogo: arbol de elementos
+    "catalog": '<g fill="none" stroke="{c}" stroke-width="1.2">'
+               '<rect x="1.5" y="1.8" width="5" height="3.4" rx=".6"/>'
+               '<rect x="7.5" y="6.3" width="7" height="3.4" rx=".6"/>'
+               '<rect x="7.5" y="10.8" width="7" height="3.4" rx=".6"/>'
+               '<path d="M4 5.2v7.3h3.5M4 8h3.5"/></g>',
+}
+
+
+def strip_icon(kind, color):
+    """Icono de la barra en el color indicado (se rasteriza al doble para pantallas HiDPI)."""
+    from qgis.PyQt.QtGui import QPixmap
+    body = _ICONS.get(kind, "").replace("{c}", color)
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 16 16">%s</svg>' % body
+    pm = QPixmap()
+    pm.loadFromData(svg.encode("utf-8"), "SVG")
+    return QIcon(pm)
+
+
 class ProTabBar(QTabBar):
     """QTabBar con botones de cierre propios (visibles solo en activa/hover)."""
 
