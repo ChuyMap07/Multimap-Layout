@@ -1300,8 +1300,8 @@ class MultiMapPlugin:
         """Boton solo con icono (el nombre aparece al dejar el cursor encima)."""
         b = QToolButton()
         b.setProperty("mm_icon", kind)
-        b.setIcon(strip_icon(kind, colors["dim"]))
-        b.setIconSize(QSize(h - 6, h - 6))
+        b.setIcon(strip_icon(kind, colors["text"]))
+        b.setIconSize(QSize(16, 16))      # tamaño de la cuadricula del dibujo: lineas nitidas
         b.setToolButtonStyle(qenum(Qt, "ToolButtonStyle", "ToolButtonIconOnly"))
         b.setToolTip(tip)
         b.setAutoRaise(True)
@@ -1313,7 +1313,7 @@ class MultiMapPlugin:
         for name in ("btn_table", "btn_side", "btn_link", "btn_catalog", "layout_catalog"):
             b = getattr(self, name, None)
             if b is not None and self._qt_object_alive(b):
-                b.setIcon(strip_icon(b.property("mm_icon"), colors["dim"]))
+                b.setIcon(strip_icon(b.property("mm_icon"), colors["text"]))
                 b.setStyleSheet(icon_button_stylesheet(colors))
 
     def toggle_catalog(self):

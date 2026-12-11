@@ -1,5 +1,9 @@
 # Cambios
 
+## 1.5.3
+- Iconos de la barra nítidos: se dibujan en vectorial al tamaño exacto de la pantalla (también con escalado de Windows
+  125 % / 150 %), con líneas alineadas a los píxeles y el color del texto para más contraste.
+
 ## 1.5.2
 - Los botones **Tabla**, **Lado a lado**, **Enlazar** y **Catálogo** de la barra de pestañas ahora son iconos (ocupan mucho
   menos espacio). Al dejar el cursor encima aparece qué es cada uno; Enlazar indica además el modo actual. Los que abren un

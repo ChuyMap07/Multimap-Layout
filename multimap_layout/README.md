@@ -1,4 +1,4 @@
-# Multimap Layout 1.5.2
+# Multimap Layout 1.5.3
 
 Pestañas de mapas independientes y de Layout en un mismo proyecto de QGIS, al estilo de ArcGIS Pro.
 Compatible con QGIS 3.22 en adelante, incluido QGIS 4 (Qt6). Pruebas automáticas en QGIS 3.34 (ver `tests/`).

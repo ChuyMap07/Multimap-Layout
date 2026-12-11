@@ -9,7 +9,7 @@ Los colores salen de la paleta de QGIS, asi que funciona en tema claro y oscuro.
 """
 import os
 
-from qgis.PyQt.QtCore import QEvent, QObject, QPoint, QSize, Qt, pyqtSignal
+from qgis.PyQt.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, pyqtSignal
 from qgis.PyQt.QtGui import QCursor, QIcon, QPalette
 from qgis.PyQt.QtWidgets import QApplication, QTabBar, QToolButton
 
@@ -93,39 +93,83 @@ def icon_button_stylesheet(c):
     ) % c
 
 
-# Iconos lineales de 16x16 (se pintan con el color de texto de la barra: tema claro y oscuro).
+# Iconos lineales de 16x16 dibujados sobre la cuadricula de pixeles (lineas de 1 px en
+# coordenadas .5) para que se vean nitidos. Se pintan con el color del texto de la barra.
 # Los que abren un menu llevan un pequeño triangulo abajo a la derecha.
-_TRI = '<path d="M12.2 13.2h3.3l-1.65 1.9z" fill="{c}"/>'
+_TRI = '<path d="M11 12.5h5l-2.5 3z" fill="{c}"/>'
 _ICONS = {
     # dos lienzos lado a lado
-    "side": '<rect x="1" y="2.5" width="6.2" height="9" rx=".8" fill="none" stroke="{c}" stroke-width="1.3"/>'
-            '<rect x="8.8" y="2.5" width="6.2" height="9" rx=".8" fill="none" stroke="{c}" stroke-width="1.3"/>'
-            '<path d="M2.6 9.3 4 7.6l1.4 1.2M10.4 9.3l1.4-1.7 1.4 1.2" fill="none" stroke="{c}" stroke-width=".9"/>' + _TRI,
+    "side": '<g fill="none" stroke="{c}" stroke-width="1">'
+            '<rect x="0.5" y="1.5" width="5" height="10"/><rect x="7.5" y="1.5" width="5" height="10"/></g>'
+            '<rect x="1" y="2" width="4" height="2" fill="{c}"/><rect x="8" y="2" width="4" height="2" fill="{c}"/>'
+            + _TRI,
     # eslabones de cadena
-    "link": '<g fill="none" stroke="{c}" stroke-width="1.4" stroke-linecap="round">'
-            '<path d="M6.6 9.4 9.4 6.6"/>'
-            '<path d="M7.6 4.4 9 3a2.6 2.6 0 0 1 3.7 3.7l-1.4 1.4"/>'
-            '<path d="M8.4 11.6 7 13a2.6 2.6 0 0 1-3.7-3.7l1.4-1.4"/></g>' + _TRI,
+    "link": '<g fill="none" stroke="{c}" stroke-width="1.5" stroke-linecap="round">'
+            '<path d="M4.8 8.2 8.2 4.8"/>'
+            '<path d="M6 3.4 7.6 1.8a2.6 2.6 0 0 1 3.6 3.6L9.6 7"/>'
+            '<path d="M7 9.6 5.4 11.2a2.6 2.6 0 0 1-3.6-3.6L3.4 6"/></g>' + _TRI,
     # tabla
-    "table": '<rect x="1.5" y="2" width="13" height="10.5" rx=".8" fill="none" stroke="{c}" stroke-width="1.2"/>'
-             '<path d="M1.5 5.5h13M1.5 9h13M6 5.5v7" stroke="{c}" stroke-width="1"/>'
-             '<rect x="1.5" y="2" width="13" height="3.5" fill="{c}" opacity=".35"/>' + _TRI,
+    "table": '<g fill="none" stroke="{c}" stroke-width="1">'
+             '<rect x="0.5" y="1.5" width="12" height="10"/>'
+             '<path d="M0.5 4.5h12M0.5 7.5h12M4.5 4.5v7"/></g>'
+             '<rect x="1" y="2" width="11" height="2" fill="{c}"/>' + _TRI,
     # catalogo: arbol de elementos
-    "catalog": '<g fill="none" stroke="{c}" stroke-width="1.2">'
-               '<rect x="1.5" y="1.8" width="5" height="3.4" rx=".6"/>'
-               '<rect x="7.5" y="6.3" width="7" height="3.4" rx=".6"/>'
-               '<rect x="7.5" y="10.8" width="7" height="3.4" rx=".6"/>'
-               '<path d="M4 5.2v7.3h3.5M4 8h3.5"/></g>',
+    "catalog": '<g fill="none" stroke="{c}" stroke-width="1">'
+               '<rect x="1.5" y="1.5" width="5" height="3"/>'
+               '<rect x="7.5" y="6.5" width="7" height="3"/>'
+               '<rect x="7.5" y="11.5" width="7" height="3"/>'
+               '<path d="M3.5 4.5v9h4M3.5 8.5h4"/></g>',
 }
 
 
-def strip_icon(kind, color):
-    """Icono de la barra en el color indicado (se rasteriza al doble para pantallas HiDPI)."""
-    from qgis.PyQt.QtGui import QPixmap
+def _icon_svg(kind, color):
     body = _ICONS.get(kind, "").replace("{c}", color)
-    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 16 16">%s</svg>' % body
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">%s</svg>'
+            % body).encode("utf-8")
+
+
+try:
+    from qgis.PyQt.QtGui import QIconEngine
+    from qgis.PyQt.QtSvg import QSvgRenderer
+
+    class _VectorIconEngine(QIconEngine):
+        """Dibuja el SVG al tamaño exacto en pixeles de la pantalla (también con escalado de
+        Windows 125 % / 150 %): sin reescalar una imagen, el icono no se ve borroso."""
+
+        def __init__(self, data):
+            super().__init__()
+            self._data = data
+            self._renderer = QSvgRenderer(data)
+
+        def paint(self, painter, rect, mode, state):
+            if mode == qenum(QIcon, "Mode", "Disabled"):
+                painter.setOpacity(0.4)
+            self._renderer.render(painter, QRectF(rect))
+
+        def pixmap(self, size, mode, state):
+            from qgis.PyQt.QtGui import QPainter, QPixmap
+            pm = QPixmap(size)
+            pm.fill(qenum(Qt, "GlobalColor", "transparent"))
+            painter = QPainter(pm)
+            painter.setRenderHint(qenum(QPainter, "RenderHint", "Antialiasing"), True)
+            self.paint(painter, pm.rect(), mode, state)
+            painter.end()
+            return pm
+
+        def clone(self):
+            return _VectorIconEngine(self._data)
+except Exception:       # sin QtSvg: se usa una imagen fija
+    _VectorIconEngine = None
+
+
+def strip_icon(kind, color):
+    """Icono de la barra en el color indicado, dibujado en vectorial."""
+    data = _icon_svg(kind, color)
+    if _VectorIconEngine is not None:
+        return QIcon(_VectorIconEngine(data))
+    from qgis.PyQt.QtGui import QPixmap
     pm = QPixmap()
-    pm.loadFromData(svg.encode("utf-8"), "SVG")
+    pm.loadFromData(data, "SVG")
     return QIcon(pm)
 
 
